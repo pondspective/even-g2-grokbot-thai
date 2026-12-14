@@ -85,7 +85,7 @@ Quota on S0: 600 requests per minute and 100 audio hours per day, far above pers
 
 The script prints the three URLs you need. Phase 1 already works end to end: you talk, plain Grok answers.
 
-Before deploying, check `XAI_MODEL` in `relay/relay/config.py` (default `grok-4`) against the current model list on docs.x.ai.
+Before deploying, check `XAI_MODEL` in `relay/relay/config.py` (default `grok-4.7`) against the current model list on docs.x.ai.
 
 ### 2. Build and load the glasses app
 ```bash
@@ -192,7 +192,7 @@ npm run dev && npm run sim          # Even Hub simulator; automation API on :989
 | `PAXA_API_KEY` | empty | Paxa Labs key (paxalabs.com) |
 | `PAXA_STYLE` / `PAXA_CONVENTION` | API defaults | `clean` drops fillers; `written` changes Thai output form |
 | `RECORD_LAST` | `0` | keep last N clips + transcripts for `/debug/recordings.zip` |
-| `XAI_MODEL` | `grok-4` | model for plain Grok mode |
+| `XAI_MODEL` | `grok-4.7` | model for plain Grok mode |
 | `MCP_ALLOWED_HOSTS` | empty | set to your relay host to turn on the MCP Host check |
 
 ## Next steps

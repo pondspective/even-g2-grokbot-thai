@@ -64,7 +64,7 @@ class Settings:
         default_factory=lambda: _env("XAI_CHAT_URL", "https://api.x.ai/v1/chat/completions")
     )
     # Check the current model name at https://docs.x.ai before deploying.
-    xai_model: str = field(default_factory=lambda: _env("XAI_MODEL", "grok-4"))
+    xai_model: str = field(default_factory=lambda: _env("XAI_MODEL", "grok-4.7"))
 
     # Comma separated Host values the MCP endpoint accepts. Empty = no host check (token still required).
     mcp_allowed_hosts: tuple[str, ...] = field(
