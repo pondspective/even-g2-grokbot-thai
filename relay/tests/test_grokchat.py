@@ -19,7 +19,9 @@ def b64(obj) -> str:
 class FakeCursor:
     """Stateful stand-in for api2.cursor.sh."""
 
-    def __init__(self, delivery: dict | None = None, fail_agents_once: bool = False):
+    def __init__(self, delivery: dict | None = None, fail_agents_once: bool = False, fail_poll_once: bool = False):
+        self.fail_poll_once = fail_poll_once
+        self.updated_old = False
         self.exchanges = 0
         self.sent: list[dict] = []
         self.polls_after_send = 0
@@ -49,6 +51,11 @@ class FakeCursor:
         if method == "ListGrokBotTranscriptEntries":
             if self.sent:
                 self.polls_after_send += 1
+                if self.fail_poll_once:
+                    self.fail_poll_once = False
+                    return httpx.Response(503)
+                if self.updated_old:
+                    self.entries[0]["updatedSeq"] = 9
                 if self.polls_after_send == 2:
                     self.entries.append(
                         {"seq": 7, "entryKind": "send-message", "body": b64({"message": {"content": "สวัสดีครับ"}})}
@@ -107,6 +114,66 @@ async def test_refused_delivery_raises(monkeypatch):
     async with client:
         with pytest.raises(BotError):
             await gc.ask("hi")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "delivery",
+    [{"delivery": 2}, {"delivery": "GROK_BOT_USER_MESSAGE_DELIVERY_DUPLICATE"}],
+)
+async def test_accepted_delivery_without_dispatched(monkeypatch, delivery):
+    gc, client = make(monkeypatch, FakeCursor(delivery=delivery))
+    async with client:
+        assert await gc.ask("hi") == "สวัสดีครับ"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "delivery",
+    [{"dispatched": True, "refusal": "nope"}, {"dispatched": True, "delivery": 4}],
+)
+async def test_refusal_wins_over_dispatched(monkeypatch, delivery):
+    gc, client = make(monkeypatch, FakeCursor(delivery=delivery))
+    async with client:
+        with pytest.raises(BotError):
+            await gc.ask("hi")
+
+
+@pytest.mark.asyncio
+async def test_updated_older_entry_not_returned(monkeypatch):
+    fake = FakeCursor()
+    fake.updated_old = True  # old seq-5 entry gets updatedSeq 9 after the send
+    gc, client = make(monkeypatch, fake)
+    async with client:
+        assert await gc.ask("hi") == "สวัสดีครับ"
+
+
+@pytest.mark.asyncio
+async def test_transient_poll_error_is_tolerated(monkeypatch):
+    gc, client = make(monkeypatch, FakeCursor(fail_poll_once=True))
+    async with client:
+        assert await gc.ask("hi") == "สวัสดีครับ"
+
+
+@pytest.mark.asyncio
+async def test_rpc_headers_and_sent_at_is_string(monkeypatch):
+    fake = FakeCursor()
+    seen = {}
+    orig = fake.handler
+
+    def spy(request):
+        if request.url.path.endswith("SendGrokBotUserMessage"):
+            seen.update(request.headers)
+        return orig(request)
+
+    gc, client = make(monkeypatch, fake)
+    client._transport = httpx.MockTransport(spy)
+    async with client:
+        await gc.ask("hi")
+    assert seen["accept"] == "application/json"
+    assert seen["content-type"] == "application/json"
+    assert seen["connect-protocol-version"] == "1"
+    assert isinstance(fake.sent[0]["sentAtMs"], str)
 
 
 def test_reply_text_variants():

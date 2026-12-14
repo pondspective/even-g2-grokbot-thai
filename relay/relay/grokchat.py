@@ -28,22 +28,23 @@ log = logging.getLogger("relay.grokchat")
 
 SERVICE = "aiserver.v1.GrokBotService"
 SOURCE = "GROK_BOT_CLIENT_SURFACE_MOBILE"
+REFUSED = {4, "GROK_BOT_USER_MESSAGE_DELIVERY_REFUSED"}
 ACCEPTED = {
+    1,
+    2,
+    3,
     "GROK_BOT_USER_MESSAGE_DELIVERY_ACCEPTED_BOX",
     "GROK_BOT_USER_MESSAGE_DELIVERY_ACCEPTED_TEMPORAL",
     "GROK_BOT_USER_MESSAGE_DELIVERY_DUPLICATE",
 }
 
 
-def _seq(entry: dict) -> int:
+def _num(entry: dict, key: str) -> int:
     """Sequence numbers arrive as strings or ints and may be absent (= 0)."""
-    best = 0
-    for key in ("seq", "updatedSeq"):
-        try:
-            best = max(best, int(entry.get(key) or 0))
-        except (TypeError, ValueError):
-            pass
-    return best
+    try:
+        return int(entry.get(key) or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def reply_text(entry: dict) -> str | None:
@@ -80,7 +81,8 @@ class GrokChat:
         url = f"{self.s.cursor_api_url}/auth/exchange_user_api_key"
         try:
             r = await self.client.post(
-                url, headers={"Authorization": f"Bearer {self.s.cursor_api_key}"}, json={}, timeout=20
+                url, headers={"Authorization": f"Bearer {self.s.cursor_api_key}", "Accept": "application/json"},
+                json={}, timeout=20
             )
         except httpx.HTTPError as exc:
             raise BotError(f"Cursor token exchange failed: {exc}") from exc
@@ -102,7 +104,12 @@ class GrokChat:
             return await self.client.post(
                 f"{self.s.cursor_api_url}/{SERVICE}/{method}",
                 json=body,
-                headers={"Authorization": f"Bearer {token}", "Connect-Protocol-Version": "1"},
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "Connect-Protocol-Version": "1",
+                },
                 timeout=20,
             )
         except httpx.HTTPError as exc:
@@ -140,25 +147,39 @@ class GrokChat:
     async def ask(self, text: str) -> str:
         """Send `prefix + text` to the Bot and return its first reply. No timeout here: the caller bounds it."""
         chat = await self._find_chat()
-        baseline = max([_seq(e) for e in await self._entries(chat)], default=0)
+        baseline = max(
+            [max(_num(e, "seq"), _num(e, "updatedSeq")) for e in await self._entries(chat)], default=0
+        )
         sent = await self._rpc(
             "SendGrokBotUserMessage",
             {
                 **chat,
                 "text": self.s.grokchat_prefix + text,
                 "messageId": str(uuid.uuid4()),
-                "sentAtMs": int(time.time() * 1000),
+                "sentAtMs": str(int(time.time() * 1000)),
                 "source": SOURCE,
             },
         )
         delivery = sent.get("delivery")
-        if not sent.get("dispatched") and delivery not in ACCEPTED:
+        if sent.get("refusal") or delivery in REFUSED:
+            raise BotError(f"Grok Bot refused the message: {sent.get('refusal') or delivery}")
+        if sent.get("dispatched") is not True and delivery not in ACCEPTED:
             raise BotError(f"Grok Bot refused the message: {delivery or sent}")
         log.info("Sent message to Grok Bot chat, waiting for reply after seq %d", baseline)
+        failures = 0
         while True:
             await asyncio.sleep(self.s.grokchat_poll_s)
-            for entry in await self._entries(chat):
-                if entry.get("entryKind") == "send-message" and _seq(entry) > baseline:
+            try:
+                entries = await self._entries(chat)
+            except BotError as exc:
+                failures += 1
+                if failures >= 3:
+                    raise
+                log.warning("Transcript poll failed (%d/3), retrying: %s", failures, exc)
+                continue
+            failures = 0
+            for entry in entries:
+                if entry.get("entryKind") == "send-message" and _num(entry, "seq") > baseline:
                     reply = reply_text(entry)
                     if reply is not None:
                         return reply
