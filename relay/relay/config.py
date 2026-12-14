@@ -10,6 +10,12 @@ def _env(name: str, default: str = "") -> str:
     return os.environ.get(name, default).strip()
 
 
+def _poll_s(raw: str) -> float:
+    """GROKCHAT_POLL_S; zero or negative would hot-loop, so fall back to 0.2s (small positive values are kept)."""
+    value = float(raw)
+    return value if value > 0 else 0.2
+
+
 @dataclass(frozen=True)
 class Settings:
     # Shared secret the glasses app sends as ?token=... (a WebView WebSocket cannot set headers).
@@ -76,7 +82,7 @@ class Settings:
             "GROKCHAT_PREFIX", "[แว่น G2 · ตอบสั้น ≤300 ตัวอักษร ไม่ใช้ markdown] "
         )
     )
-    grokchat_poll_s: float = field(default_factory=lambda: float(_env("GROKCHAT_POLL_S", "1")))
+    grokchat_poll_s: float = field(default_factory=lambda: _poll_s(_env("GROKCHAT_POLL_S", "1")))
 
     xai_chat_url: str = field(
         default_factory=lambda: _env("XAI_CHAT_URL", "https://api.x.ai/v1/chat/completions")

@@ -76,6 +76,7 @@ class GrokChat:
         self.client = client
         self._token: str | None = None
         self._chat: dict | None = None
+        self._claimed: set[int] = set()  # reply seqs already returned to an ask (overlapping asks)
 
     async def _exchange(self) -> str:
         url = f"{self.s.cursor_api_url}/auth/exchange_user_api_key"
@@ -123,16 +124,19 @@ class GrokChat:
         if r.status_code != 200:
             raise BotError(f"Grok Bot {method} returned {r.status_code}: {r.text[:200]}")
         try:
-            return r.json()
+            data = r.json()
         except ValueError as exc:
             raise BotError(f"Grok Bot {method} returned invalid JSON") from exc
+        if not isinstance(data, dict):
+            raise BotError(f"Grok Bot {method} returned an unexpected response shape")
+        return data
 
     async def _find_chat(self) -> dict:
         if self._chat:
             return self._chat
         data = await self._rpc("ListGrokBotAgents", {"includeTeamAgents": False})
         for agent in data.get("agents") or []:
-            if agent.get("name") == self.s.grokbot_name:
+            if isinstance(agent, dict) and agent.get("name") == self.s.grokbot_name:
                 agent_id = agent.get("agentId") or agent.get("legacyAgentId") or agent.get("id")
                 if not agent_id:
                     break
@@ -142,24 +146,29 @@ class GrokChat:
 
     async def _entries(self, chat: dict) -> list[dict]:
         data = await self._rpc("ListGrokBotTranscriptEntries", {**chat, "limit": 16})
-        return data.get("entries") or []
+        return [e for e in data.get("entries") or [] if isinstance(e, dict)]
 
     async def ask(self, text: str) -> str:
         """Send `prefix + text` to the Bot and return its first reply. No timeout here: the caller bounds it."""
         chat = await self._find_chat()
-        baseline = max(
-            [max(_num(e, "seq"), _num(e, "updatedSeq")) for e in await self._entries(chat)], default=0
-        )
-        sent = await self._rpc(
-            "SendGrokBotUserMessage",
-            {
-                **chat,
-                "text": self.s.grokchat_prefix + text,
-                "messageId": str(uuid.uuid4()),
-                "sentAtMs": str(int(time.time() * 1000)),
-                "source": SOURCE,
-            },
-        )
+        try:
+            baseline = max(
+                [max(_num(e, "seq"), _num(e, "updatedSeq")) for e in await self._entries(chat)], default=0
+            )
+            self._claimed = {c for c in self._claimed if c > baseline}  # older claims can never match again
+            sent = await self._rpc(
+                "SendGrokBotUserMessage",
+                {
+                    **chat,
+                    "text": self.s.grokchat_prefix + text,
+                    "messageId": str(uuid.uuid4()),
+                    "sentAtMs": str(int(time.time() * 1000)),
+                    "source": SOURCE,
+                },
+            )
+        except BotError:
+            self._chat = None  # re-resolve the bot on the next turn
+            raise
         delivery = sent.get("delivery")
         if sent.get("refusal") or delivery in REFUSED:
             raise BotError(f"Grok Bot refused the message: {sent.get('refusal') or delivery}")
@@ -178,8 +187,12 @@ class GrokChat:
                 log.warning("Transcript poll failed (%d/3), retrying: %s", failures, exc)
                 continue
             failures = 0
-            for entry in entries:
-                if entry.get("entryKind") == "send-message" and _num(entry, "seq") > baseline:
-                    reply = reply_text(entry)
-                    if reply is not None:
-                        return reply
+            # Oldest unclaimed reply first, so overlapping asks each get their own answer.
+            for entry in sorted(entries, key=lambda e: _num(e, "seq")):
+                seq = _num(entry, "seq")
+                if entry.get("entryKind") != "send-message" or seq <= baseline or seq in self._claimed:
+                    continue
+                reply = reply_text(entry)
+                if reply is not None:
+                    self._claimed.add(seq)
+                    return reply

@@ -188,3 +188,110 @@ def test_missing_requires_cursor_settings_for_grokchat(monkeypatch):
     monkeypatch.delenv("CURSOR_API_KEY", raising=False)
     monkeypatch.delenv("GROKBOT_NAME", raising=False)
     assert {"CURSOR_API_KEY", "GROKBOT_NAME"} <= set(Settings().missing())
+
+
+def _scripted(entries: list, on_send=None, agents=None, calls=None):
+    """Handler with a mutable entries list; `on_send(body)` may append replies."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/auth/exchange_user_api_key":
+            return httpx.Response(200, json={"accessToken": "t"})
+        method = path.rsplit("/", 1)[-1]
+        if calls is not None:
+            calls.append(method)
+        if method == "ListGrokBotAgents":
+            if agents is not None:
+                return httpx.Response(200, json=agents)
+            return httpx.Response(200, json={"agents": [{"name": "Jarvis", "agentId": "a1", "viewerSessionId": "s1"}]})
+        if method == "SendGrokBotUserMessage":
+            if on_send:
+                on_send(json.loads(request.content))
+            return httpx.Response(200, json={"dispatched": True})
+        if method == "ListGrokBotTranscriptEntries":
+            return httpx.Response(200, json={"entries": list(entries)})
+        return httpx.Response(404)
+
+    return handler
+
+
+def _client(monkeypatch, handler) -> tuple[GrokChat, httpx.AsyncClient]:
+    for k, v in {"CURSOR_API_KEY": "key-1", "CURSOR_API_URL": "http://cursor.test", "GROKBOT_NAME": "Jarvis",
+                 "GROKCHAT_POLL_S": "0.01"}.items():
+        monkeypatch.setenv(k, v)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return GrokChat(Settings(), client), client
+
+
+@pytest.mark.asyncio
+async def test_json_list_response_raises_boterror(monkeypatch):
+    gc, client = _client(monkeypatch, _scripted([], agents=[]))
+    async with client:
+        with pytest.raises(BotError):
+            await gc.ask("x")
+
+
+@pytest.mark.asyncio
+async def test_non_dict_entries_are_skipped(monkeypatch):
+    entries = [{"seq": 5, "entryKind": "user-message"}]
+
+    def on_send(_body):
+        entries.extend(["junk", 3, None, {"seq": 6, "entryKind": "send-message", "body": b64({"message": {"content": "ok"}})}])
+
+    gc, client = _client(monkeypatch, _scripted(entries, on_send=on_send))
+    async with client:
+        assert await gc.ask("x") == "ok"
+
+
+@pytest.mark.asyncio
+async def test_overlapping_asks_get_distinct_replies(monkeypatch):
+    import asyncio
+
+    entries: list = []
+    sends: list = []
+    seq = [10]
+
+    def on_send(body):
+        seq[0] += 1
+        sends.append(body["text"])
+        entries.append({"seq": seq[0], "entryKind": "user-message"})
+
+    base = _scripted(entries, on_send=on_send)
+
+    def handler(request):
+        if request.url.path.endswith("ListGrokBotTranscriptEntries") and len(sends) == 2 and not any(
+            e["entryKind"] == "send-message" for e in entries
+        ):
+            for name in ("answer to A", "answer to B"):
+                seq[0] += 1
+                entries.append({"seq": seq[0], "entryKind": "send-message", "body": b64({"message": {"content": name}})})
+        return base(request)
+
+    gc, client = _client(monkeypatch, handler)
+    async with client:
+        a = asyncio.create_task(gc.ask("A"))
+        await asyncio.sleep(0.005)
+        b = asyncio.create_task(gc.ask("B"))
+        ra, rb = await asyncio.wait_for(asyncio.gather(a, b), 3)
+    assert (ra, rb) == ("answer to A", "answer to B")
+
+
+@pytest.mark.asyncio
+async def test_chat_ref_refreshed_after_error(monkeypatch):
+    calls: list = []
+    state = {"fail": True}
+    entries: list = []
+
+    base = _scripted(entries, calls=calls)
+
+    def handler(request):
+        if request.url.path.endswith("SendGrokBotUserMessage") and state["fail"]:
+            state["fail"] = False
+            return httpx.Response(500, text="boom")
+        return base(request)
+
+    gc, client = _client(monkeypatch, handler)
+    async with client:
+        with pytest.raises(BotError):
+            await gc.ask("x")
+        assert gc._chat is None

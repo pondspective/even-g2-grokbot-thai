@@ -197,7 +197,7 @@ npm run dev && npm run sim          # Even Hub simulator; automation API on :989
 |---|---|---|
 | `RELAY_APP_TOKEN` | required | token the glasses app sends |
 | `XAI_API_KEY` | required | xAI key for STT (and plain Grok) |
-| `BOT_MODE` | `grokbot` | `grokbot`, `grokchat` or `xai` (see "Grok Bot chat mode" below) |
+| `BOT_MODE` | `grokbot` | `grokbot`, `grokchat` or `xai` (see "Grok Bot chat mode" above) |
 | `MCP_TOKEN` | required for grokbot | Bearer Grok Bot uses on `/mcp` and `/reply` |
 | `GROKBOT_WEBHOOK_URL` / `_KEY` | required for grokbot | from the routine's Webhook section |
 | `CURSOR_API_KEY` | required for grokchat | Cursor User API key, used for the Grok Bot chat calls |

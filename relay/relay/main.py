@@ -333,6 +333,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 hub.pending.pop(p.msg_id, None)
                 await notify(p.session_id, {"type": "error", "message": str(exc)})
             return
+        except Exception as exc:  # noqa: BLE001 - malformed Cursor response etc.; CancelledError is not an Exception
+            log.exception("Grok Bot chat failed unexpectedly for %s", p.msg_id)
+            if p.msg_id not in hub.pending:
+                return
+            if s.fallback_to_xai:
+                await fallback(p, reason=f"unexpected error: {exc}")
+            else:
+                hub.pending.pop(p.msg_id, None)
+                await notify(p.session_id, {"type": "error", "message": "Grok Bot chat error"})
+            return
+        if p.msg_id not in hub.pending:
+            return  # already answered elsewhere; do not misroute a late result
         log.info("Grok Bot chat replied to %s in %.1fs", p.msg_id, time.monotonic() - started)
         # This task IS p.timeout_task; hub.deliver cancels that, which would abort our own send.
         p.timeout_task = None
