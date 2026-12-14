@@ -191,7 +191,8 @@ async def test_timeout_falls_back_to_plain_grok():
         await asyncio.sleep(0.2)
 
 
-def _grokchat_fake(reply_text: str | None, sent: list[str], late_reply: bool = False, polls: dict | None = None) -> FastAPI:
+def _grokchat_fake(reply_text: str | None, sent: list[str], late_reply: bool = False, polls: dict | None = None,
+                   followup: str | None = None) -> FastAPI:
     """Fake Cursor GrokBotService + xAI /chat. reply_text=None: the Bot never answers."""
     import base64
 
@@ -221,6 +222,8 @@ def _grokchat_fake(reply_text: str | None, sent: list[str], late_reply: bool = F
         sent.append(body["text"])
         if reply_text is not None:
             entries.append({"seq": "1", "entryKind": "send-message", "body": b64(reply_text)})
+            if followup is not None:
+                entries.append({"seq": "2", "entryKind": "send-message", "body": b64(followup)})
         return {"dispatched": True}
 
     @fake.post("/chat")
@@ -235,7 +238,8 @@ def _grokchat_fake(reply_text: str | None, sent: list[str], late_reply: bool = F
 
 
 async def _grokchat_run(reply_text: str | None, reply_timeout: str, expect_quiet: bool = False,
-                        late_reply: bool = False, slow_send: float = 0.0, polls: dict | None = None):
+                        late_reply: bool = False, slow_send: float = 0.0, polls: dict | None = None,
+                        followup: str | None = None, followup_quiet: str = "0.2", want_replies: int = 1):
     relay_port, cursor_port, stt_port = free_port(), free_port(), free_port()
     sent: list[str] = []
     os.environ.update({
@@ -246,13 +250,14 @@ async def _grokchat_run(reply_text: str | None, reply_timeout: str, expect_quiet
         "CURSOR_API_URL": f"http://127.0.0.1:{cursor_port}", "GROKBOT_NAME": "Jarvis",
         "GROKCHAT_POLL_S": "0.05", "REPLY_TIMEOUT_S": reply_timeout,
         "FALLBACK_TO_XAI": "true", "FINAL_STT": "grok", "LIVE_STT": "grok",
+        "GROKCHAT_FOLLOWUP_QUIET_S": followup_quiet,
     })
     from relay.main import create_app
 
     stt_server = await websockets.serve(fake_stt, "127.0.0.1", stt_port)
     app = create_app()
     relay = await start_uvicorn(app, relay_port)
-    cursor = await start_uvicorn(_grokchat_fake(reply_text, sent, late_reply, polls), cursor_port)
+    cursor = await start_uvicorn(_grokchat_fake(reply_text, sent, late_reply, polls, followup), cursor_port)
     try:
         async with websockets.connect(f"ws://127.0.0.1:{relay_port}/ws?token=test-app") as ws:
             await ws.recv()
@@ -268,12 +273,15 @@ async def _grokchat_run(reply_text: str | None, reply_timeout: str, expect_quiet
                 await ws.send(b"\x00\x00" * 1600)
             await ws.send(json.dumps({"type": "stop"}))
             sent_msg = None
+            replies = []
             while True:
                 m = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
                 if m["type"] == "sent":
                     sent_msg = m
                 if m["type"] == "reply":
-                    break
+                    replies.append(m)
+                    if len(replies) >= want_replies:
+                        break
             extra = None
             if expect_quiet:
                 await asyncio.sleep(0.5)
@@ -281,6 +289,8 @@ async def _grokchat_run(reply_text: str | None, reply_timeout: str, expect_quiet
                     extra = await asyncio.wait_for(ws.recv(), timeout=0.1)
                 except asyncio.TimeoutError:
                     extra = None
+            if want_replies > 1:
+                return replies, sent_msg, sent, extra
             return m, sent_msg, sent, extra
     finally:
         relay.should_exit = True
@@ -320,3 +330,13 @@ async def test_grokchat_poll_stops_after_fallback():
     assert m["via"] == "xai-fallback"
     # 0.5 s of quiet at 0.05 s polling would add ~10 polls if the poll loop leaked.
     assert polls["n"] - polls["at_fallback"] <= 1
+
+
+@pytest.mark.asyncio
+async def test_grokchat_followup_updates_reply():
+    replies, sent_msg, _, _ = await _grokchat_run(
+        "ack", "10", followup="answer", followup_quiet="0.3", want_replies=2
+    )
+    assert [r["msg_id"] for r in replies] == [sent_msg["msg_id"]] * 2
+    assert replies[0]["text"] == "ack"
+    assert replies[1]["text"] == "ack\n\nanswer" and replies[1]["via"] == "grokchat"

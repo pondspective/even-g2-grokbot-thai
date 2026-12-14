@@ -311,8 +311,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def grokchat_turn(p: Pending, chat: GrokChat) -> None:
         """Send into the Bot's chat and wait for its first reply, bounded by REPLY_TIMEOUT_S."""
         started = time.monotonic()
+        gen = chat.converse(p.text)
         try:
-            answer = await asyncio.wait_for(chat.ask(p.text), s.reply_timeout_s)
+            await _grokchat_turn(p, chat, gen, started)
+        finally:
+            await gen.aclose()
+
+    async def _grokchat_turn(p: Pending, chat: GrokChat, gen, started: float) -> None:
+        try:
+            answer = await asyncio.wait_for(gen.__anext__(), s.reply_timeout_s)
         except asyncio.TimeoutError:
             if p.msg_id not in hub.pending:
                 return
@@ -349,6 +356,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # This task IS p.timeout_task; hub.deliver cancels that, which would abort our own send.
         p.timeout_task = None
         await hub.deliver(p.msg_id, answer.strip()[:MAX_REPLY_CHARS], via="grokchat")
+        # The Bot often sends an ack first; show later messages by re-delivering the longer text.
+        combined = answer
+        try:
+            async for more in gen:
+                combined = f"{combined}\n\n{more}"
+                hub.track(Pending(msg_id=p.msg_id, text=p.text, session_id=p.session_id))
+                await hub.deliver(p.msg_id, combined.strip()[:MAX_REPLY_CHARS], via="grokchat")
+        except Exception:  # noqa: BLE001 - the first answer is already shown
+            log.exception("Grok Bot chat follow-up failed for %s", p.msg_id)
 
     async def reply_timeout(p: Pending) -> None:
         await asyncio.sleep(s.reply_timeout_s)

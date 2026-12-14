@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 
@@ -295,3 +296,84 @@ async def test_chat_ref_refreshed_after_error(monkeypatch):
         with pytest.raises(BotError):
             await gc.ask("x")
         assert gc._chat is None
+
+
+def _msg(seq: int, content: str) -> dict:
+    return {"seq": seq, "entryKind": "send-message", "body": b64({"message": {"content": content}})}
+
+
+def _followup_env(monkeypatch, quiet="0.2", max_s="5"):
+    monkeypatch.setenv("GROKCHAT_FOLLOWUP_QUIET_S", quiet)
+    monkeypatch.setenv("GROKCHAT_FOLLOWUP_MAX_S", max_s)
+
+
+@pytest.mark.asyncio
+async def test_converse_yields_followups(monkeypatch):
+    _followup_env(monkeypatch)
+    entries: list = [{"seq": 5, "entryKind": "user-message"}]
+    state = {"sent": False, "polls": 0}
+
+    def on_send(_body):
+        state["sent"] = True
+        entries.append(_msg(6, "ack"))
+
+    base = _scripted(entries, on_send=on_send)
+
+    def handler(request):
+        if request.url.path.endswith("ListGrokBotTranscriptEntries") and state["sent"]:
+            state["polls"] += 1
+            if state["polls"] == 4:
+                entries.append(_msg(7, "answer"))
+        return base(request)
+
+    gc, client = _client(monkeypatch, handler)
+    async with client:
+        got = [t async for t in gc.converse("x")]
+    assert got == ["ack", "answer"]
+
+
+@pytest.mark.asyncio
+async def test_converse_stops_when_newer_turn_starts(monkeypatch):
+    _followup_env(monkeypatch, quiet="5", max_s="30")
+    entries: list = []
+    sends: list = []
+
+    def on_send(body):
+        sends.append(body)
+        entries.append(_msg(10 + len(sends), f"reply {len(sends)}"))
+
+    gc, client = _client(monkeypatch, _scripted(entries, on_send=on_send))
+    async with client:
+        first = gc.converse("one")
+        assert await first.__anext__() == "reply 1"
+        second = gc.converse("two")
+        assert await asyncio.wait_for(second.__anext__(), 3) == "reply 2"
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(first.__anext__(), 3)
+        await second.aclose()
+
+
+@pytest.mark.asyncio
+async def test_followup_poll_error_stops_quietly(monkeypatch):
+    _followup_env(monkeypatch, quiet="5", max_s="30")
+    entries: list = []
+    state = {"sent": False, "after_first": False}
+
+    def on_send(_body):
+        state["sent"] = True
+        entries.append(_msg(6, "ack"))
+
+    base = _scripted(entries, on_send=on_send)
+
+    def handler(request):
+        if request.url.path.endswith("ListGrokBotTranscriptEntries") and state["after_first"]:
+            return httpx.Response(503)
+        return base(request)
+
+    gc, client = _client(monkeypatch, handler)
+    async with client:
+        gen = gc.converse("x")
+        assert await gen.__anext__() == "ack"
+        state["after_first"] = True
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(gen.__anext__(), 3)

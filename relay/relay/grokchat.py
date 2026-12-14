@@ -18,6 +18,7 @@ import json
 import logging
 import time
 import uuid
+from collections.abc import AsyncIterator
 
 import httpx
 
@@ -77,6 +78,7 @@ class GrokChat:
         self._token: str | None = None
         self._chat: dict | None = None
         self._claimed: set[int] = set()  # reply seqs already returned to an ask (overlapping asks)
+        self._turn = 0  # incremented per converse; an older one stops following up once a newer starts
 
     async def _exchange(self) -> str:
         url = f"{self.s.cursor_api_url}/auth/exchange_user_api_key"
@@ -150,6 +152,23 @@ class GrokChat:
 
     async def ask(self, text: str) -> str:
         """Send `prefix + text` to the Bot and return its first reply. No timeout here: the caller bounds it."""
+        gen = self.converse(text)
+        try:
+            return await gen.__anext__()
+        except StopAsyncIteration:  # converse yields at least once or raises
+            raise BotError("Grok Bot chat ended without a reply") from None
+        finally:
+            await gen.aclose()
+
+    async def converse(self, text: str) -> AsyncIterator[str]:
+        """Send `prefix + text`; yield the Bot's first reply, then any follow-up messages.
+
+        The first reply has no timeout here (the caller bounds it). Follow-ups stop after
+        GROKCHAT_FOLLOWUP_QUIET_S without a new Bot message, GROKCHAT_FOLLOWUP_MAX_S after the
+        first reply, when a newer converse starts, or on a transcript error (never raised).
+        """
+        self._turn += 1
+        turn = self._turn
         chat = await self._find_chat()
         try:
             baseline = max(
@@ -195,4 +214,40 @@ class GrokChat:
                 reply = reply_text(entry)
                 if reply is not None:
                     self._claimed.add(seq)
-                    return reply
+                    first_seq = seq
+                    yield reply
+                    break
+            else:
+                continue
+            break
+        async for more in self._followups(chat, turn, first_seq):
+            yield more
+
+    async def _followups(self, chat: dict, turn: int, last_seq: int) -> AsyncIterator[str]:
+        first_at = last_at = time.monotonic()
+        while True:
+            await asyncio.sleep(self.s.grokchat_poll_s)
+            now = time.monotonic()
+            if (
+                self._turn != turn
+                or now - last_at >= self.s.grokchat_followup_quiet_s
+                or now - first_at >= self.s.grokchat_followup_max_s
+            ):
+                return
+            try:
+                entries = await self._entries(chat)
+            except BotError as exc:
+                log.warning("Follow-up poll failed, stopping follow-ups: %s", exc)
+                return
+            for entry in sorted(entries, key=lambda e: _num(e, "seq")):
+                seq = _num(entry, "seq")
+                if entry.get("entryKind") != "send-message" or seq <= last_seq or seq in self._claimed:
+                    continue
+                if self._turn != turn:
+                    return
+                reply = reply_text(entry)
+                if reply is not None:
+                    self._claimed.add(seq)
+                    last_seq = seq
+                    last_at = time.monotonic()
+                    yield reply

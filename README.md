@@ -140,6 +140,8 @@ An alternative to the routine webhook in step 3. The relay sends your glasses tr
 
 Measured latency (time to reply): 6.3 to 8.4 s, versus 38 to 68 s for the routine webhook (`BOT_MODE=grokbot`).
 
+If the Bot sends an acknowledgement first and the real answer afterwards, follow-up Bot messages arriving within the quiet window (`GROKCHAT_FOLLOWUP_QUIET_S`) are appended to the answer on the glasses.
+
 **Caveat:** this uses undocumented Cursor RPCs at `api2.cursor.sh`, the same calls the Grok Bot phone app makes. They may break without notice. When that happens, plain Grok answers instead (`FALLBACK_TO_XAI` defaults to `true` in this mode).
 
 Key setup:
@@ -204,6 +206,8 @@ npm run dev && npm run sim          # Even Hub simulator; automation API on :989
 | `GROKBOT_NAME` | required for grokchat | exact name of your Grok Bot |
 | `GROKCHAT_PREFIX` | `[แว่น G2 · ตอบสั้น ≤300 ตัวอักษร ไม่ใช้ markdown] ` | text added before each transcript sent to the Bot (asks for a short, plain answer) |
 | `GROKCHAT_POLL_S` | `1` | seconds between checks for the Bot's reply |
+| `GROKCHAT_FOLLOWUP_QUIET_S` | `8` | after the first reply, stop watching for more Bot messages after this many quiet seconds |
+| `GROKCHAT_FOLLOWUP_MAX_S` | `60` | longest time to keep watching for follow-up messages after the first reply |
 | `REPLY_TIMEOUT_S` | `120` (`30` with grokchat) | how long to wait for the Bot |
 | `FALLBACK_TO_XAI` | `false` (`true` with grokchat) | ask plain Grok if the Bot is late or fails |
 | `STT_LANGUAGE` | `th` | Grok STT language code |
