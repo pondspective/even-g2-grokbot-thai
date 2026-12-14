@@ -16,6 +16,7 @@ REGION="${REGION:-asia-southeast1}"
 SERVICE="${SERVICE:-g2-grokbot-relay}"
 BOT_MODE="${BOT_MODE:-xai}"
 FINAL_STT="${FINAL_STT:-mai}"
+LIVE_STT="${LIVE_STT:-grok}"   # grok (default) or mai (MAI-Transcribe-2-Streaming, preview)
 MAI_MODEL="${MAI_MODEL:-MAI-Transcribe-2.5}"
 RECORD_LAST="${RECORD_LAST:-0}"
 SECRETS="XAI_API_KEY=xai-api-key:latest,RELAY_APP_TOKEN=relay-app-token:latest,MCP_TOKEN=mcp-token:latest"
@@ -25,6 +26,11 @@ fi
 EXTRA_ENV=""
 if [ "$FINAL_STT" = "paxa" ]; then
   SECRETS="$SECRETS,PAXA_API_KEY=paxa-api-key:latest"
+fi
+if [ "$LIVE_STT" = "mai" ] && [ "$FINAL_STT" != "mai" ]; then
+  : "${AZURE_SPEECH_ENDPOINT:?LIVE_STT=mai needs AZURE_SPEECH_ENDPOINT (or AZURE_SPEECH_REGION)}"
+  SECRETS="$SECRETS,AZURE_SPEECH_KEY=azure-speech-key:latest"
+  EXTRA_ENV=",AZURE_SPEECH_ENDPOINT=$AZURE_SPEECH_ENDPOINT"
 fi
 if [ "$FINAL_STT" = "mai" ]; then
   # Paxa STT Lite (preview) is the 2nd choice if MAI fails: attach its key when the secret exists.
@@ -48,7 +54,7 @@ gcloud run deploy "$SERVICE" \
   --concurrency 20 \
   --session-affinity \
   --memory 512Mi --cpu 1 \
-  --set-env-vars "BOT_MODE=$BOT_MODE,FINAL_STT=$FINAL_STT,RECORD_LAST=$RECORD_LAST,STT_LANGUAGE=th,REPLY_TIMEOUT_S=120,FALLBACK_TO_XAI=false$EXTRA_ENV" \
+  --set-env-vars "BOT_MODE=$BOT_MODE,FINAL_STT=$FINAL_STT,LIVE_STT=$LIVE_STT,RECORD_LAST=$RECORD_LAST,STT_LANGUAGE=th,REPLY_TIMEOUT_S=120,FALLBACK_TO_XAI=false$EXTRA_ENV" \
   --set-secrets "$SECRETS"
 
 URL="$(gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" --format 'value(status.url)')"

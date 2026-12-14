@@ -1,7 +1,7 @@
 // WebSocket client for the Python relay, with automatic reconnect.
 
 export type RelayMessage =
-  | { type: 'ready'; bot_mode: string; final_stt?: string }
+  | { type: 'ready'; bot_mode: string; final_stt?: string; live_stt?: string }
   | { type: 'partial'; text: string }
   | { type: 'sent'; msg_id: string; text: string; stt?: 'mai' | 'paxa' | 'grok' }
   | { type: 'status'; text: string }

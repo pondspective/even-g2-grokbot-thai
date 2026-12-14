@@ -116,6 +116,7 @@ function inputType(e: EvenHubEvent): OsEventTypeList | undefined {
 // ---------------------------------------------------------------- STT indicator (phone page)
 const STT_NAMES: Record<string, string> = {
   mai: 'MAI-Transcribe-2.5',
+  'mai-live': 'MAI-Transcribe-2-Streaming',
   paxa: 'Paxa STT Lite (preview)',
   grok: 'Grok STT',
 }
@@ -123,6 +124,7 @@ const sttName = (k?: string) => (k ? STT_NAMES[k] ?? k : '?')
 
 function sttIndicator() {
   const el = document.getElementById('stt')
+  let live: string | undefined // live engine while you talk
   let configured: string | undefined // final pass the relay is set to use
   let lastUsed: string | undefined // engine behind the most recent transcript
   let connected = false
@@ -132,10 +134,10 @@ function sttIndicator() {
     const used = lastUsed
       ? ` · ครั้งล่าสุด: <b>${sttName(lastUsed)}</b>${configured && lastUsed !== configured ? ' <span class="warn">(สำรอง/fallback)</span>' : ''}`
       : ''
-    el.innerHTML = `STT สด: <b>${STT_NAMES.grok}</b> → ฉบับสุดท้าย: <b>${configured === 'grok' ? STT_NAMES.grok : sttName(configured)}</b>${used}`
+    el.innerHTML = `STT สด: <b>${live === 'mai' ? STT_NAMES['mai-live'] : STT_NAMES.grok}</b> → ฉบับสุดท้าย: <b>${configured === 'grok' ? STT_NAMES.grok : sttName(configured)}</b>${used}`
   }
   return {
-    ready(final?: string) { configured = final; connected = true; render() },
+    ready(final?: string, liveEngine?: string) { configured = final; live = liveEngine; connected = true; render() },
     used(engine?: string) { lastUsed = engine; render() },
     connection(ok: boolean) { connected = ok; render() },
   }
@@ -234,7 +236,7 @@ async function main() {
   const onRelay = (m: RelayMessage) => {
     switch (m.type) {
       case 'ready':
-        sttInfo.ready(m.final_stt)
+        sttInfo.ready(m.final_stt, m.live_stt)
         break
       case 'partial':
         if (phase === 'listening') { transcript = m.text; draw() }

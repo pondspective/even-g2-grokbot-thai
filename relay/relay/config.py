@@ -27,6 +27,10 @@ class Settings:
         default_factory=lambda: tuple(t.strip() for t in _env("STT_KEYTERMS").split(",") if t.strip())
     )
 
+    # Live text while you talk: "grok" (default, xAI streaming STT) or "mai" (MAI-Transcribe-2-Streaming through
+    # the Azure Speech SDK, public preview). "mai" reuses AZURE_SPEECH_KEY and needs a region.
+    live_stt: str = field(default_factory=lambda: _env("LIVE_STT", "grok").lower())
+
     # Second pass on the whole clip after you let go: "mai" (Azure MAI-Transcribe), "paxa" (Paxa STT Lite)
     # or "grok" (keep Grok's streaming text). Default: "mai" (MAI-Transcribe-2.5). If it fails and
     # PAXA_API_KEY is set, Paxa STT Lite (preview) is tried as the second choice, then Grok's text.
@@ -35,6 +39,8 @@ class Settings:
     # Azure Speech resource (region with MAI, e.g. southeastasia): https://<name>.cognitiveservices.azure.com
     azure_speech_endpoint: str = field(default_factory=lambda: _env("AZURE_SPEECH_ENDPOINT"))
     azure_speech_key: str = field(default_factory=lambda: _env("AZURE_SPEECH_KEY"))
+    # Only for LIVE_STT=mai. Empty = taken from a regional endpoint (https://southeastasia.api.cognitive.microsoft.com).
+    azure_speech_region: str = field(default_factory=lambda: _env("AZURE_SPEECH_REGION"))
     mai_model: str = field(default_factory=lambda: _env("MAI_MODEL", "MAI-Transcribe-2.5"))
     mai_style: str = field(default_factory=lambda: _env("MAI_STYLE"))  # "verbatim" (API default) or "clean"
     mai_timeout_s: float = field(default_factory=lambda: float(_env("MAI_TIMEOUT_S", "20")))
@@ -89,6 +95,10 @@ class Settings:
                 "GROKBOT_WEBHOOK_URL": self.grokbot_webhook_url,
                 "GROKBOT_WEBHOOK_KEY": self.grokbot_webhook_key,
             }
+        if self.live_stt == "mai":
+            need["AZURE_SPEECH_KEY"] = self.azure_speech_key
+            if not self.azure_speech_region and ".api.cognitive.microsoft.com" not in self.azure_speech_endpoint:
+                need["AZURE_SPEECH_REGION"] = ""
         if self.final_stt == "paxa":
             need["PAXA_API_KEY"] = self.paxa_api_key
         if self.final_stt == "mai":

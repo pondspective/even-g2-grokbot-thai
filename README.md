@@ -185,6 +185,8 @@ npm run dev && npm run sim          # Even Hub simulator; automation API on :989
 | `FALLBACK_TO_XAI` | `false` | ask plain Grok if the Bot is late or fails |
 | `STT_LANGUAGE` | `th` | Grok STT language code |
 | `STT_KEYTERMS` | empty | comma-separated words to bias STT (names, brands: `FrontRunnr,Even G2`); sent to Grok as `keyterm` and Paxa as `vocabulary` |
+| `LIVE_STT` | `grok` | live text while you talk: `grok` (default) or `mai` (MAI-Transcribe-2-Streaming through the Azure Speech SDK, **public preview, no SLA**; reuses `AZURE_SPEECH_KEY`). It takes the region from a regional endpoint like `https://southeastasia.api.cognitive.microsoft.com`, or set `AZURE_SPEECH_REGION`. No phrase list: `STT_KEYTERMS` is not used. On one 12 s Thai clip it was clean but misheard one phrase ("Cinema Land"), so compare on your voice with `score_stt.py` before switching |
+| `AZURE_SPEECH_REGION` | from the endpoint | only for `LIVE_STT=mai` with a custom-domain endpoint |
 | `FINAL_STT` | `mai` | whole-clip pass after release: `mai` (MAI-Transcribe-2.5, default), `paxa` (Paxa STT Lite preview), or `grok`. With `mai` and `PAXA_API_KEY` set, Paxa is tried if MAI fails, then Grok |
 | `AZURE_SPEECH_ENDPOINT` / `AZURE_SPEECH_KEY` | empty | Azure Speech resource for MAI (Southeast Asia) |
 | `MAI_MODEL` | `MAI-Transcribe-2.5` | or `MAI-Transcribe-2` (exact casing) |

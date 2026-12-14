@@ -35,6 +35,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel
 
 from . import azure_mai, bot, paxa
+from .mai_live import MaiLiveSession
 from .config import Settings
 from .hub import Hub, Pending
 from .stt import SttError, SttSession
@@ -167,8 +168,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await ws.send_text(json.dumps(msg, ensure_ascii=False))
 
         hub.add(sid, send)
-        await send({"type": "ready", "bot_mode": s.bot_mode, "final_stt": s.final_stt})
-        stt: SttSession | None = None
+        await send({"type": "ready", "bot_mode": s.bot_mode, "final_stt": s.final_stt, "live_stt": s.live_stt})
+        stt: SttSession | MaiLiveSession | None = None
         utt_pcm: bytearray | None = None  # whole utterance, for the Paxa pass and recordings
 
         async def on_text(text: str) -> None:
@@ -203,7 +204,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         try:
                             await stt.feed(msg["bytes"])
                         except Exception as exc:  # noqa: BLE001 - Paxa can still save the turn
-                            log.warning("Grok STT dropped mid-utterance: %s", exc)
+                            log.warning("Live STT (%s) dropped mid-utterance: %s", s.live_stt, exc)
                             await stt.close()
                             stt = None
                     continue
@@ -216,7 +217,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if stt is not None:
                         await stt.close()
                     utt_pcm = bytearray()
-                    stt = SttSession(s, on_text)
+                    stt = MaiLiveSession(s, on_text) if s.live_stt == "mai" else SttSession(s, on_text)
                     try:
                         await stt.open()
                         await send({"type": "status", "text": "listening"})
@@ -226,7 +227,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             utt_pcm = None
                             await send({"type": "error", "message": str(exc)})
                         else:
-                            log.warning("Grok STT unavailable, Paxa only this turn: %s", exc)
+                            log.warning("Live STT (%s) unavailable, final pass only this turn: %s", s.live_stt, exc)
                 elif kind == "stop":
                     await finish_utterance()
                 elif kind == "cancel":
