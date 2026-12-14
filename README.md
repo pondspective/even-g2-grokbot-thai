@@ -1,0 +1,204 @@
+# Even G2 × Grok Bot, in Thai
+
+Speak Thai into your Even G2. See your words on the glasses as you talk. Your own
+Grok Bot (with its memory and tools) answers, and the Thai answer shows up on the glasses.
+
+```
+ Even G2 mic ──PCM 16 kHz──▶ Even Hub app (TypeScript, runs on your phone)
+                                   │  wss://…/ws
+                                   ▼
+                           Python relay (Cloud Run)
+                 ┌─────────────────┼──────────────────────────┐
+                 ▼                 ▼                          ▲
+      Grok STT (live text)       POST routine webhook ──▶ Grok Bot
+      MAI-Transcribe on Azure (whole clip,
+        after release = final text; or Paxa)
+                                                              │
+                         MCP tool reply_to_glasses ◀──────────┘
+                                   │
+                                   ▼
+             app draws the Thai text on a canvas ▶ 4 image tiles ▶ glasses
+```
+
+![Simulator: listening, sent, reply](docs/simulator-flow.png)
+
+## Why it is built this way (decisions and trade-offs)
+
+| Decision | Why | Trade-off |
+|---|---|---|
+| **Thai is drawn as images, not text** | The glasses' firmware font silently drops Thai. In the official simulator, "Grok Bot · พร้อม" renders as "Grok Bot ·". | Each full-screen change is about 800 ms on hardware (Even docs). Only tiles that changed are sent, so a growing transcript usually costs 1 or 2 tiles. |
+| **Grok Bot via routine webhook + MCP callback** | Grok Bot has no chat API. A routine webhook *starts* a run but does not return the answer, so the Bot sends the answer back by calling our MCP tool. | You wait for a full Bot run (seconds to tens of seconds, **speculation: not measured yet**). The 200 runs/hour per routine limit is far above personal use. |
+| **Two passes: Grok STT live, MAI-Transcribe-2.5 final** (changed 2026-12-14, was Paxa STT Lite) | Push-to-talk means the whole clip exists when you let go, and every model on the Thai ASR leaderboard scores better on whole clips than streaming. On 2026-12-13, MAI-Transcribe-2 ranked 5th (index CER 14.68) and 2.5 ranked 6th (14.71), ahead of Paxa STT Lite (8th, 15.14). MAI is also about 4 to 5x cheaper ($0.10 promo, or the leaderboard's $0.1164, vs about $0.51 per audio hour). 2.5 is the default over 2 because the Thai gap is 0.03 (noise), 2.5 is 2x faster, and it takes 10,000 phrase-list words vs 200. | Microsoft calls $0.10 a promo until 2026-12-31, and the 2027 price is unpublished. MAI is in preview. It adds an Azure account and resource (pick **southeastasia**, next to Cloud Run Singapore). About 1 to 2 s extra after release (**speculation, not measured**). If MAI fails, Paxa STT Lite (preview) is tried when `PAXA_API_KEY` is set, then Grok's text. Paxa also stays a one-line switch (`FINAL_STT=paxa`). PoopeyASR was rejected: Paxa says it is built for clean close-mic all-Thai speech. The leaderboard's top 3 (meawnoi, OpenThai2.1, Chinda ASR Pro v2.7) are not wired in. I found no public API docs for meawnoi. |
+| **Grok STT for live text** | Same vendor and key as Grok. Thai (`th`) is supported. Streaming is $0.20 per audio hour. | Its Thai accuracy is not on the Thai ASR leaderboard. VISAI OpenSpeech or Paxa PoopeyASR can be swapped in later (see "Next steps"). |
+| **Relay holds every secret** | The xAI key never sits in the WebView. It also gets around CORS. | One more thing to deploy. |
+| **One relay instance** | Pending questions live in memory. Fine for one person's glasses. | Not for multiple users without Redis or similar. |
+
+## Repo layout
+
+```
+relay/            Python 3.12+ FastAPI relay
+  relay/main.py   WebSocket /ws, MCP /mcp, POST /reply, /healthz
+  relay/stt.py    Grok STT streaming client
+  relay/bot.py    Grok Bot webhook + plain Grok fallback
+  tests/          end-to-end tests with fake STT and a fake Grok Bot (no xAI account needed)
+  dev/fake_stack.py  run everything locally with fakes, for the simulator
+  deploy/cloudrun.sh
+app/              Even Hub app (Vite + TypeScript, SDK 0.0.16)
+  src/main.ts     state machine, input, mic, drawing
+  src/render.ts   Thai word wrap (Intl.Segmenter), canvas → 8-bit grey → 4 tiles
+  src/relay.ts    WebSocket client with reconnect
+  app.json        permissions: g2-microphone, phone-microphone, network whitelist
+```
+
+## Setup, step by step
+
+### 0. Secrets
+```bash
+openssl rand -hex 24   # RELAY_APP_TOKEN (glasses app ↔ relay)
+openssl rand -hex 24   # MCP_TOKEN (Grok Bot ↔ relay)
+```
+xAI API key: console.x.ai → API Keys (this is the developer API, billed separately from your Grok subscription).
+
+### 1. Deploy the relay to Cloud Run (phase 1: plain Grok, no Bot yet)
+```bash
+cd relay
+gcloud config set project YOUR_PROJECT
+gcloud services enable run.googleapis.com secretmanager.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com
+printf %s "xai-..."          | gcloud secrets create xai-api-key     --data-file=-
+printf %s "<RELAY_APP_TOKEN>" | gcloud secrets create relay-app-token --data-file=-
+printf %s "<MCP_TOKEN>"       | gcloud secrets create mcp-token       --data-file=-
+printf %s "<Azure key>"       | gcloud secrets create azure-speech-key --data-file=-  # see "Azure for MAI" below
+printf %s "<PAXA key>"        | gcloud secrets create paxa-api-key    --data-file=-   # optional, paxalabs.com
+# let Cloud Run read them (replace PROJECT_NUMBER)
+for s in xai-api-key relay-app-token mcp-token azure-speech-key paxa-api-key; do
+  gcloud secrets add-iam-policy-binding $s \
+    --member=serviceAccount:PROJECT_NUMBER-compute@developer.gserviceaccount.com \
+    --role=roles/secretmanager.secretAccessor
+done
+PROJECT=YOUR_PROJECT BOT_MODE=xai RECORD_LAST=40 \
+  AZURE_SPEECH_ENDPOINT=https://YOUR-SPEECH.cognitiveservices.azure.com ./deploy/cloudrun.sh
+# FINAL_STT=paxa or FINAL_STT=grok to use those instead of MAI
+```
+**Azure for MAI:** in the Azure portal, create a "Speech" resource (Azure Speech in Foundry Tools), region
+**Southeast Asia**, pricing tier Standard S0 (the MAI quota figures are listed for S0; I did not confirm whether the free F0 tier works). Copy its endpoint (`https://<name>.cognitiveservices.azure.com`) and Key 1.
+Quota on S0: 600 requests per minute and 100 audio hours per day, far above personal use.
+
+The script prints the three URLs you need. Phase 1 already works end to end: you talk, plain Grok answers.
+
+Before deploying, check `XAI_MODEL` in `relay/relay/config.py` (default `grok-4`) against the current model list on docs.x.ai.
+
+### 2. Build and load the glasses app
+```bash
+cd app
+npm install
+# put your relay host into app.json → permissions.network.whitelist (both https:// and wss://)
+cp .env.example .env    # fill VITE_RELAY_URL (wss://…/ws) and VITE_RELAY_TOKEN, or type them on the phone screen later
+                        # (a token in .env is baked into the bundle: fine for a private sideload, not for a public listing)
+npm run dev             # then: npx evenhub qr  → scan with the Even app to sideload
+npm run pack            # makes grokbot-th.ehpk for `evenhub create` / `evenhub upload`
+```
+On the glasses: **tap** to start talking, **tap** again to send (or **press and hold**, talk, release).
+**Swipe** to page through long answers. **Double tap** to exit.
+
+### 3. Connect Grok Bot (phase 2)
+These steps follow the Grok Bot docs (Routine triggers, MCP support). The exact buttons may differ.
+
+1. **Add the relay as a connector** (Grok Bot desktop app → Use the computer and apps → Connect an app):
+   - URL: `https://YOUR-RELAY/mcp`, transport: Streamable HTTP
+   - Custom header: `Authorization: Bearer <MCP_TOKEN>`
+   - It should list one tool: `reply_to_glasses`.
+2. **Create a routine** named "Glasses" with this instruction:
+   > When this routine runs, the request body has `msg_id` and `text`. `text` is Pond speaking Thai
+   > through his Even G2 glasses. Treat it as a normal message from Pond and use your usual memory and tools.
+   > Answer in Thai unless he asks otherwise: at most about 300 characters, plain text, no markdown, emoji or links.
+   > Then call `reply_to_glasses` from the even-g2-glasses connector **exactly once**, with the same `msg_id` and your answer.
+   > If the job needs longer work, first send a short Thai acknowledgement through `reply_to_glasses`, then continue in chat.
+3. **Ask the Bot to add a webhook trigger** to that routine. Open the routine on desktop and copy **POST to** (URL) and **key**.
+4. Store them and redeploy:
+   ```bash
+   printf %s "<POST to URL>" | gcloud secrets create grokbot-webhook-url --data-file=-
+   printf %s "<key>"         | gcloud secrets create grokbot-webhook-key --data-file=-
+   # (grant secretAccessor on both, as in step 1)
+   PROJECT=YOUR_PROJECT BOT_MODE=grokbot ./deploy/cloudrun.sh
+   ```
+5. Test without the glasses:
+   ```bash
+   curl -X POST "<POST to URL>" -H "Authorization: Bearer <key>" -H "Content-Type: application/json" \
+        -d '{"msg_id":"test1","text":"สวัสดี ทดสอบระบบ"}'
+   ```
+   The Bot's chat should show the run, and the relay logs should show a `reply_to_glasses` call.
+
+**Not yet verified (check on the first real run):**
+- that a webhook-started routine run can call a custom MCP connector. If it can't, set `FALLBACK_TO_XAI=true` so plain Grok answers after `REPLY_TIMEOUT_S`. Then ask the Bot for another way back, such as the HTTP `POST /reply` endpoint (same Bearer `MCP_TOKEN`, body `{"msg_id","text"}`).
+- MAI's exact response for Thai: the code reads `combinedPhrases[].text` (shown in Azure's REST reference). The MAI page
+  itself shows no response example.
+- that Paxa accepts `vocabulary` as a repeated multipart field (the docs list the parameter but show no multipart example). If Paxa rejects it, leave `STT_KEYTERMS` empty for the Paxa pass.
+- whether Grok STT's `is_final` events carry only the new chunk (assumed) or the whole text so far. If the transcript repeats itself, set `STT_CUMULATIVE_FINALS=true`.
+
+### AWS instead of GCP
+App Runner doesn't support WebSockets and is closed to new customers, so use a small EC2 or Lightsail instance:
+`docker build -t relay relay && docker run -d --env-file relay.env -p 8080:8080 relay`, with Caddy in front for automatic HTTPS
+(`your.domain { reverse_proxy localhost:8080 }`).
+
+## Score speech-to-text on your own voice (do this before step 3)
+The leaderboard is someone else's audio. This scores Grok live, Grok whole-clip, Paxa STT Lite and
+(optionally) PoopeyASR on your voice, through the G2 mic, with your Thai-English mixing.
+
+```bash
+export RELAY=https://YOUR-RELAY  TOKEN=<RELAY_APP_TOKEN>
+curl -X DELETE -H "Authorization: Bearer $TOKEN" $RELAY/debug/recordings     # start clean
+# on the glasses: read relay/tools/sentences_th.txt in order, tap-speak-tap per line (20 lines)
+curl -H "Authorization: Bearer $TOKEN" $RELAY/debug/recordings.zip -o recordings.zip   # download right after
+cd relay && export XAI_API_KEY=... AZURE_SPEECH_ENDPOINT=... AZURE_SPEECH_KEY=... PAXA_API_KEY=...
+python tools/score_stt.py ../recordings.zip tools/sentences_th.txt --mai --mai2 --paxa --grok-batch
+#   add --poopey after `pip install paxa-poopeyasr` and `hf auth login` (accept the model terms on Hugging Face first)
+#   --skip 7 drops a botched take; --vocab "FrontRunnr,Even G2" sets boost words for re-runs
+```
+Clips live only in the relay's memory (max `RECORD_LAST`). Cloud Run can scale to zero about 15 minutes after the
+last request, so download soon after reading, or deploy with `--min-instances 1` for the session.
+It prints CER per engine (lower is better), a "no digits" column (PoopeyASR spells numbers as words), and the
+3 worst sentences per engine. All re-run engines hear the exact same saved WAVs.
+Decision rule (suggested): pick the lowest-CER whole-clip engine, but keep a second vendor only if it beats Grok
+whole-clip by more than about 2 CER points on your voice. Otherwise set `FINAL_STT=grok` and keep one vendor.
+With 20 sentences (about 400 Thai characters), differences under about 2 points are mostly noise.
+
+## Run and test locally (no xAI account)
+```bash
+cd relay && pip install -r requirements.txt -r requirements-dev.txt
+python -m pytest -q                 # 10 tests: Bot reply via MCP, fallback to plain Grok, MAI and Paxa final passes,
+                                    # their failures fall back to Grok text, phrase-list caps, recordings zip, scorer
+python dev/fake_stack.py            # relay on ws://localhost:8099/ws?token=dev with fake STT + fake Bot
+cd ../app && printf 'VITE_RELAY_URL=ws://localhost:8099/ws\nVITE_RELAY_TOKEN=dev\n' > .env.local
+npm run dev && npm run sim          # Even Hub simulator; automation API on :9898
+```
+
+## Settings (relay environment variables)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `RELAY_APP_TOKEN` | required | token the glasses app sends |
+| `XAI_API_KEY` | required | xAI key for STT (and plain Grok) |
+| `BOT_MODE` | `grokbot` | `grokbot` or `xai` |
+| `MCP_TOKEN` | required for grokbot | Bearer Grok Bot uses on `/mcp` and `/reply` |
+| `GROKBOT_WEBHOOK_URL` / `_KEY` | required for grokbot | from the routine's Webhook section |
+| `REPLY_TIMEOUT_S` | `120` | how long to wait for the Bot |
+| `FALLBACK_TO_XAI` | `false` | ask plain Grok if the Bot is late or fails |
+| `STT_LANGUAGE` | `th` | Grok STT language code |
+| `STT_KEYTERMS` | empty | comma-separated words to bias STT (names, brands: `FrontRunnr,Even G2`); sent to Grok as `keyterm` and Paxa as `vocabulary` |
+| `FINAL_STT` | `mai` | whole-clip pass after release: `mai` (MAI-Transcribe-2.5, default), `paxa` (Paxa STT Lite preview), or `grok`. With `mai` and `PAXA_API_KEY` set, Paxa is tried if MAI fails, then Grok |
+| `AZURE_SPEECH_ENDPOINT` / `AZURE_SPEECH_KEY` | empty | Azure Speech resource for MAI (Southeast Asia) |
+| `MAI_MODEL` | `MAI-Transcribe-2.5` | or `MAI-Transcribe-2` (exact casing) |
+| `MAI_STYLE` | API default (`verbatim`) | `clean` drops fillers |
+| `PAXA_API_KEY` | empty | Paxa Labs key (paxalabs.com) |
+| `PAXA_STYLE` / `PAXA_CONVENTION` | API defaults | `clean` drops fillers; `written` changes Thai output form |
+| `RECORD_LAST` | `0` | keep last N clips + transcripts for `/debug/recordings.zip` |
+| `XAI_MODEL` | `grok-4` | model for plain Grok mode |
+| `MCP_ALLOWED_HOSTS` | empty | set to your relay host to turn on the MCP Host check |
+
+## Next steps
+- Run the 20-sentence score above, then decide `FINAL_STT`.
+- Measure time from release to reply on hardware (STT finalize + MAI + Bot run).
+- If the live text itself is too wrong to be useful, swap the live engine: VISAI OpenSpeech's Docker `/stream` takes the
+  same 16 kHz PCM16 mono the glasses send.
+
+Credits: speech-to-text by xAI Grok STT. If you switch to VISAI OpenSpeech or Paxa PoopeyASR, follow their CC BY-SA 4.0 credit rules.

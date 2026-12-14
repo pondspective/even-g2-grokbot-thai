@@ -1,0 +1,28 @@
+{
+  "package_id": "com.pond.grokbotthai",
+  "edition": "202601",
+  "name": "Grok Bot TH",
+  "version": "0.1.0",
+  "min_app_version": "2.2.10",
+  "min_sdk_version": "0.0.16",
+  "entrypoint": "index.html",
+  "permissions": [
+    {
+      "name": "g2-microphone",
+      "desc": "Listen while you tap or hold, so your Thai speech can be transcribed and sent to your Grok Bot."
+    },
+    {
+      "name": "phone-microphone",
+      "desc": "Optional: use the phone microphone instead of the glasses."
+    },
+    {
+      "name": "network",
+      "desc": "Stream audio to your own relay server and receive Grok Bot replies.",
+      "whitelist": [
+        "https://REPLACE-WITH-YOUR-RELAY-HOST",
+        "wss://REPLACE-WITH-YOUR-RELAY-HOST"
+      ]
+    }
+  ],
+  "supported_languages": ["en"]
+}

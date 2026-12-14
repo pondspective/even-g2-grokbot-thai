@@ -1,0 +1,97 @@
+"""Settings, read once from environment variables."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+
+
+def _env(name: str, default: str = "") -> str:
+    return os.environ.get(name, default).strip()
+
+
+@dataclass(frozen=True)
+class Settings:
+    # Shared secret the glasses app sends as ?token=... (a WebView WebSocket cannot set headers).
+    app_token: str = field(default_factory=lambda: _env("RELAY_APP_TOKEN"))
+    # Bearer token Grok Bot sends when it calls our MCP server or POST /reply.
+    mcp_token: str = field(default_factory=lambda: _env("MCP_TOKEN"))
+
+    # xAI speech to text (streaming).
+    xai_api_key: str = field(default_factory=lambda: _env("XAI_API_KEY"))
+    stt_url: str = field(default_factory=lambda: _env("XAI_STT_URL", "wss://api.x.ai/v1/stt"))
+    stt_model: str = field(default_factory=lambda: _env("STT_MODEL", "grok-voice-transcribe-2.0"))
+    stt_language: str = field(default_factory=lambda: _env("STT_LANGUAGE", "th"))
+    # Comma separated words to bias recognition (names, brands). Max 100 terms, 50 chars each.
+    stt_keyterms: tuple[str, ...] = field(
+        default_factory=lambda: tuple(t.strip() for t in _env("STT_KEYTERMS").split(",") if t.strip())
+    )
+
+    # Second pass on the whole clip after you let go: "mai" (Azure MAI-Transcribe), "paxa" (Paxa STT Lite)
+    # or "grok" (keep Grok's streaming text). Default: "mai" (MAI-Transcribe-2.5). If it fails and
+    # PAXA_API_KEY is set, Paxa STT Lite (preview) is tried as the second choice, then Grok's text.
+    final_stt: str = field(default_factory=lambda: _env("FINAL_STT", "mai").lower())
+
+    # Azure Speech resource (region with MAI, e.g. southeastasia): https://<name>.cognitiveservices.azure.com
+    azure_speech_endpoint: str = field(default_factory=lambda: _env("AZURE_SPEECH_ENDPOINT"))
+    azure_speech_key: str = field(default_factory=lambda: _env("AZURE_SPEECH_KEY"))
+    mai_model: str = field(default_factory=lambda: _env("MAI_MODEL", "MAI-Transcribe-2.5"))
+    mai_style: str = field(default_factory=lambda: _env("MAI_STYLE"))  # "verbatim" (API default) or "clean"
+    mai_timeout_s: float = field(default_factory=lambda: float(_env("MAI_TIMEOUT_S", "20")))
+
+    paxa_api_key: str = field(default_factory=lambda: _env("PAXA_API_KEY"))
+    paxa_url: str = field(default_factory=lambda: _env("PAXA_URL", "https://api.paxalabs.com/v1/stt"))
+    paxa_model: str = field(default_factory=lambda: _env("PAXA_MODEL", "paxa-stt-lite-v1-preview"))
+    # Optional Paxa knobs: style "verbatim"|"clean", convention "spoken"|"written" (Thai only). Empty = API default.
+    paxa_style: str = field(default_factory=lambda: _env("PAXA_STYLE"))
+    paxa_convention: str = field(default_factory=lambda: _env("PAXA_CONVENTION"))
+    paxa_timeout_s: float = field(default_factory=lambda: float(_env("PAXA_TIMEOUT_S", "20")))
+
+    # Keep the last N utterances (audio + both transcripts) in memory for GET /debug/recordings.zip.
+    # 0 = off. Used to score STT on your own voice through the G2 mic.
+    record_last: int = field(default_factory=lambda: int(_env("RECORD_LAST", "0")))
+
+    # Where the transcript goes: "grokbot" (routine webhook) or "xai" (plain Grok model call).
+    bot_mode: str = field(default_factory=lambda: _env("BOT_MODE", "grokbot").lower())
+    grokbot_webhook_url: str = field(default_factory=lambda: _env("GROKBOT_WEBHOOK_URL"))
+    grokbot_webhook_key: str = field(default_factory=lambda: _env("GROKBOT_WEBHOOK_KEY"))
+    # Seconds to wait for Grok Bot's reply before telling the wearer (and falling back if enabled).
+    reply_timeout_s: float = field(default_factory=lambda: float(_env("REPLY_TIMEOUT_S", "120")))
+    # If Grok Bot does not answer in time, ask the plain Grok model instead.
+    fallback_to_xai: bool = field(default_factory=lambda: _env("FALLBACK_TO_XAI", "false").lower() == "true")
+
+    xai_chat_url: str = field(
+        default_factory=lambda: _env("XAI_CHAT_URL", "https://api.x.ai/v1/chat/completions")
+    )
+    # Check the current model name at https://docs.x.ai before deploying.
+    xai_model: str = field(default_factory=lambda: _env("XAI_MODEL", "grok-4"))
+
+    # Comma separated Host values the MCP endpoint accepts. Empty = no host check (token still required).
+    mcp_allowed_hosts: tuple[str, ...] = field(
+        default_factory=lambda: tuple(h.strip() for h in _env("MCP_ALLOWED_HOSTS").split(",") if h.strip())
+    )
+
+    @property
+    def final_chain(self) -> list[str]:
+        """Engines to try on the whole clip, in order: MAI first, Paxa second (if keyed), else the chosen one."""
+        if self.final_stt in ("mai", "paxa"):
+            other = "paxa" if self.final_stt == "mai" else "mai"
+            keyed = {"mai": self.azure_speech_key and self.azure_speech_endpoint, "paxa": self.paxa_api_key}
+            return [self.final_stt] + ([other] if other == "paxa" and keyed[other] else [])
+        return []
+
+    def missing(self) -> list[str]:
+        """Names of required settings that are empty, for a clear startup error."""
+        need = {"RELAY_APP_TOKEN": self.app_token, "XAI_API_KEY": self.xai_api_key}
+        if self.bot_mode == "grokbot":
+            need |= {
+                "MCP_TOKEN": self.mcp_token,
+                "GROKBOT_WEBHOOK_URL": self.grokbot_webhook_url,
+                "GROKBOT_WEBHOOK_KEY": self.grokbot_webhook_key,
+            }
+        if self.final_stt == "paxa":
+            need["PAXA_API_KEY"] = self.paxa_api_key
+        if self.final_stt == "mai":
+            need["AZURE_SPEECH_KEY"] = self.azure_speech_key
+            need["AZURE_SPEECH_ENDPOINT"] = self.azure_speech_endpoint
+        return [k for k, v in need.items() if not v]

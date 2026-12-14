@@ -1,0 +1,184 @@
+"""End to end: fake glasses -> relay -> fake Grok STT -> fake Grok Bot -> MCP reply -> glasses.
+
+Nothing here touches xAI. The fake Bot answers the way the real routine is told to:
+it calls the relay's MCP tool `reply_to_glasses` over streamable HTTP.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import socket
+
+import httpx
+import pytest
+import uvicorn
+import websockets
+from fastapi import FastAPI, Request
+from mcp.client.session import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+async def start_uvicorn(app, port: int) -> uvicorn.Server:
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    asyncio.create_task(server.serve())
+    while not server.started:
+        await asyncio.sleep(0.02)
+    return server
+
+
+async def fake_stt(ws: websockets.ServerConnection):
+    """Mimics wss://api.x.ai/v1/stt closely enough for the relay."""
+    req = ws.request
+    assert req.headers.get("Authorization") == "Bearer test-xai"
+    assert "language=th" in req.path and "sample_rate=16000" in req.path
+    await ws.send(json.dumps({"type": "transcript.created"}))
+    got = 0
+    sent_chunk = False
+    async for msg in ws:
+        if isinstance(msg, bytes):
+            got += len(msg)
+            if got >= 3200 and not sent_chunk:
+                await ws.send(json.dumps({"type": "transcript.partial", "text": "สวัสดี", "is_final": False}))
+                await ws.send(json.dumps({"type": "transcript.partial", "text": "สวัสดีครับ", "is_final": True}))
+                sent_chunk = True
+            continue
+        if json.loads(msg).get("type") == "audio.done":
+            await ws.send(json.dumps({
+                "type": "transcript.partial", "text": "พรุ่งนี้ฝนตกไหม", "is_final": True, "speech_final": True,
+            }))
+            await ws.send(json.dumps({"type": "transcript.done", "duration": 1.2}))
+            return
+
+
+@pytest.mark.asyncio
+async def test_round_trip():
+    relay_port, bot_port, stt_port = free_port(), free_port(), free_port()
+    relay_url = f"http://127.0.0.1:{relay_port}"
+    webhook_calls: list[dict] = []
+
+    # Fake Grok Bot: accepts the webhook, then "thinks" and calls our MCP tool.
+    bot_app = FastAPI()
+
+    @bot_app.post("/hook")
+    async def hook(request: Request):
+        assert request.headers["authorization"] == "Bearer test-hook"
+        body = await request.json()
+        webhook_calls.append(body)
+
+        async def answer():
+            async with httpx.AsyncClient(headers={"Authorization": "Bearer test-mcp"}) as hc:
+                async with streamable_http_client(f"{relay_url}/mcp", http_client=hc) as (r, w, *_):
+                    async with ClientSession(r, w) as session:
+                        await session.initialize()
+                        tools = await session.list_tools()
+                        assert "reply_to_glasses" in [t.name for t in tools.tools]
+                        res = await session.call_tool(
+                            "reply_to_glasses", {"msg_id": body["msg_id"], "text": "พรุ่งนี้มีโอกาสฝนตก 60%"}
+                        )
+                        assert "Shown" in res.content[0].text
+
+        asyncio.create_task(answer())
+        return {"ok": True}
+
+    os.environ.update({
+        "RELAY_APP_TOKEN": "test-app", "MCP_TOKEN": "test-mcp", "XAI_API_KEY": "test-xai",
+        "XAI_STT_URL": f"ws://127.0.0.1:{stt_port}/v1/stt",
+        "GROKBOT_WEBHOOK_URL": f"http://127.0.0.1:{bot_port}/hook", "GROKBOT_WEBHOOK_KEY": "test-hook",
+        "BOT_MODE": "grokbot", "FINAL_STT": "grok", "RECORD_LAST": "0",
+    })
+    from relay.main import create_app  # import after env is set
+
+    stt_server = await websockets.serve(fake_stt, "127.0.0.1", stt_port)
+    relay = await start_uvicorn(create_app(), relay_port)
+    bot = await start_uvicorn(bot_app, bot_port)
+    try:
+        # Wrong token is refused.
+        with pytest.raises(websockets.InvalidStatus):
+            async with websockets.connect(f"ws://127.0.0.1:{relay_port}/ws?token=nope") as bad:
+                await bad.recv()
+
+        # MCP without the bearer token is refused.
+        async with httpx.AsyncClient() as hc:
+            assert (await hc.post(f"{relay_url}/mcp", json={})).status_code == 401
+
+        async with websockets.connect(f"ws://127.0.0.1:{relay_port}/ws?token=test-app") as ws:
+            assert json.loads(await ws.recv())["type"] == "ready"
+            await ws.send(json.dumps({"type": "start"}))
+            for _ in range(10):  # 1 s of silence, 100 ms frames
+                await ws.send(b"\x00\x00" * 1600)
+            seen: list[dict] = []
+            await ws.send(json.dumps({"type": "stop"}))
+            while True:
+                m = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
+                seen.append(m)
+                if m["type"] == "reply":
+                    break
+                if m["type"] == "error":
+                    pytest.fail(m)
+            kinds = [m["type"] for m in seen]
+            sent = next(m for m in seen if m["type"] == "sent")
+            reply = seen[-1]
+            assert "partial" in kinds
+            assert sent["text"] == "สวัสดีครับ พรุ่งนี้ฝนตกไหม"
+            assert webhook_calls[0]["text"] == sent["text"] and webhook_calls[0]["lang"] == "th"
+            assert reply["msg_id"] == sent["msg_id"] and reply["text"] == "พรุ่งนี้มีโอกาสฝนตก 60%"
+            assert reply["via"] == "grokbot"
+    finally:
+        relay.should_exit = True
+        bot.should_exit = True
+        stt_server.close()
+        await asyncio.sleep(0.2)
+
+
+@pytest.mark.asyncio
+async def test_timeout_falls_back_to_plain_grok():
+    relay_port, bot_port, stt_port = free_port(), free_port(), free_port()
+    fake = FastAPI()
+
+    @fake.post("/hook")
+    async def hook():
+        return {"ok": True}  # run "starts" but the Bot never replies
+
+    @fake.post("/chat")
+    async def chat(request: Request):
+        body = await request.json()
+        assert body["messages"][-1]["content"] == "สวัสดีครับ พรุ่งนี้ฝนตกไหม"
+        return {"choices": [{"message": {"content": "ตอบจาก Grok โดยตรง"}}]}
+
+    os.environ.update({
+        "RELAY_APP_TOKEN": "test-app", "MCP_TOKEN": "test-mcp", "XAI_API_KEY": "test-xai",
+        "XAI_STT_URL": f"ws://127.0.0.1:{stt_port}/v1/stt",
+        "GROKBOT_WEBHOOK_URL": f"http://127.0.0.1:{bot_port}/hook", "GROKBOT_WEBHOOK_KEY": "test-hook",
+        "XAI_CHAT_URL": f"http://127.0.0.1:{bot_port}/chat",
+        "BOT_MODE": "grokbot", "REPLY_TIMEOUT_S": "0.5", "FALLBACK_TO_XAI": "true", "FINAL_STT": "grok",
+    })
+    from relay.main import create_app
+
+    stt_server = await websockets.serve(fake_stt, "127.0.0.1", stt_port)
+    relay = await start_uvicorn(create_app(), relay_port)
+    bot = await start_uvicorn(fake, bot_port)
+    try:
+        async with websockets.connect(f"ws://127.0.0.1:{relay_port}/ws?token=test-app") as ws:
+            await ws.recv()
+            await ws.send(json.dumps({"type": "start"}))
+            for _ in range(5):
+                await ws.send(b"\x00\x00" * 1600)
+            await ws.send(json.dumps({"type": "stop"}))
+            while True:
+                m = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
+                if m["type"] == "reply":
+                    break
+            assert m["via"] == "xai-fallback" and m["text"] == "ตอบจาก Grok โดยตรง"
+    finally:
+        relay.should_exit = True
+        bot.should_exit = True
+        stt_server.close()
+        await asyncio.sleep(0.2)

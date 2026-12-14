@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="th">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Grok Bot ไทย</title>
+    <style>
+      body { font-family: -apple-system, "Noto Sans Thai", sans-serif; margin: 16px; background: #111; color: #eee; }
+      h1 { font-size: 18px; margin: 0 0 12px; }
+      form { display: grid; gap: 8px; margin-bottom: 12px; }
+      label { font-size: 13px; color: #aaa; display: grid; gap: 4px; }
+      input, select, button { font-size: 15px; padding: 8px; border-radius: 6px; border: 1px solid #444; background: #1c1c1c; color: #eee; }
+      button { background: #2d6cdf; border: 0; }
+      #preview canvas { width: 100%; image-rendering: pixelated; border: 1px solid #333; background: #000; filter: sepia(1) hue-rotate(60deg) saturate(4); }
+      #log { font: 11px ui-monospace, monospace; white-space: pre-wrap; color: #8a8; max-height: 30vh; overflow: auto; }
+    </style>
+  </head>
+  <body>
+    <h1>Even G2 × Grok Bot (ภาษาไทย)</h1>
+    <div id="preview"></div>
+    <form id="settings">
+      <label>Relay URL <input name="relayUrl" placeholder="wss://your-relay.run.app/ws" /></label>
+      <label>Token <input name="token" type="password" autocomplete="off" /></label>
+      <label>Display
+        <select name="display">
+          <option value="image">Image (Thai drawn by phone, always works)</option>
+          <option value="text">Text (only if the glasses font has Thai)</option>
+        </select>
+      </label>
+      <label>Microphone
+        <select name="mic">
+          <option value="glasses">Glasses (4-mic array)</option>
+          <option value="phone">Phone</option>
+        </select>
+      </label>
+      <button type="submit">Save and restart</button>
+    </form>
+    <div id="log"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

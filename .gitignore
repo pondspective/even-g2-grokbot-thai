@@ -1,0 +1,29 @@
+# secrets (keep .env.example)
+.env
+.env.*
+!.env.example
+*.env
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+
+# Python (relay)
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Node (app)
+node_modules/
+dist/
+*.ehpk
+*.log
+
+# STT scoring recordings (your voice)
+recordings.zip
+
+# Claude Code local settings
+.claude/settings.local.json
