@@ -191,7 +191,7 @@ async def test_timeout_falls_back_to_plain_grok():
         await asyncio.sleep(0.2)
 
 
-def _grokchat_fake(reply_text: str | None, sent: list[str]) -> FastAPI:
+def _grokchat_fake(reply_text: str | None, sent: list[str], late_reply: bool = False, polls: dict | None = None) -> FastAPI:
     """Fake Cursor GrokBotService + xAI /chat. reply_text=None: the Bot never answers."""
     import base64
 
@@ -211,6 +211,8 @@ def _grokchat_fake(reply_text: str | None, sent: list[str]) -> FastAPI:
 
     @fake.post("/aiserver.v1.GrokBotService/ListGrokBotTranscriptEntries")
     async def entries_():
+        if polls is not None:
+            polls["n"] = polls.get("n", 0) + 1
         return {"entries": entries}
 
     @fake.post("/aiserver.v1.GrokBotService/SendGrokBotUserMessage")
@@ -223,12 +225,17 @@ def _grokchat_fake(reply_text: str | None, sent: list[str]) -> FastAPI:
 
     @fake.post("/chat")
     async def chat():
+        if polls is not None:
+            polls["at_fallback"] = polls.get("n", 0)
+        if late_reply:  # the Bot answers only after the fallback has fired
+            entries.append({"seq": "2", "entryKind": "send-message", "body": b64("คำตอบมาช้า")})
         return {"choices": [{"message": {"content": "ตอบจาก Grok โดยตรง"}}]}
 
     return fake
 
 
-async def _grokchat_run(reply_text: str | None, reply_timeout: str, expect_quiet: bool = False):
+async def _grokchat_run(reply_text: str | None, reply_timeout: str, expect_quiet: bool = False,
+                        late_reply: bool = False, slow_send: float = 0.0, polls: dict | None = None):
     relay_port, cursor_port, stt_port = free_port(), free_port(), free_port()
     sent: list[str] = []
     os.environ.update({
@@ -243,11 +250,19 @@ async def _grokchat_run(reply_text: str | None, reply_timeout: str, expect_quiet
     from relay.main import create_app
 
     stt_server = await websockets.serve(fake_stt, "127.0.0.1", stt_port)
-    relay = await start_uvicorn(create_app(), relay_port)
-    cursor = await start_uvicorn(_grokchat_fake(reply_text, sent), cursor_port)
+    app = create_app()
+    relay = await start_uvicorn(app, relay_port)
+    cursor = await start_uvicorn(_grokchat_fake(reply_text, sent, late_reply, polls), cursor_port)
     try:
         async with websockets.connect(f"ws://127.0.0.1:{relay_port}/ws?token=test-app") as ws:
             await ws.recv()
+            if slow_send:  # a sender that really suspends, like a backed-up socket
+                hub = app.state.hub
+                for sid, orig in list(hub._sessions.items()):
+                    async def slow(msg, orig=orig):
+                        await asyncio.sleep(slow_send)
+                        await orig(msg)
+                    hub._sessions[sid] = slow
             await ws.send(json.dumps({"type": "start"}))
             for _ in range(5):
                 await ws.send(b"\x00\x00" * 1600)
@@ -284,7 +299,24 @@ async def test_grokchat_round_trip():
 
 @pytest.mark.asyncio
 async def test_grokchat_timeout_falls_back():
-    m, _, sent, extra = await _grokchat_run(None, "0.5", expect_quiet=True)
+    polls: dict = {}
+    m, _, sent, extra = await _grokchat_run(None, "0.5", expect_quiet=True, late_reply=True, polls=polls)
     assert m["via"] == "xai-fallback" and m["text"] == "ตอบจาก Grok โดยตรง"
     assert len(sent) == 1
-    assert extra is None  # poll task was cancelled: no second reply
+    assert extra is None  # poll task was cancelled: the late Bot reply must not show up
+
+
+@pytest.mark.asyncio
+async def test_grokchat_reply_survives_slow_send():
+    # deliver() must not cancel the very task that is delivering when the socket send suspends.
+    m, sent_msg, _, _ = await _grokchat_run("ตอบแล้ว", "10", slow_send=0.2)
+    assert m["via"] == "grokchat" and m["text"] == "ตอบแล้ว" and m["msg_id"] == sent_msg["msg_id"]
+
+
+@pytest.mark.asyncio
+async def test_grokchat_poll_stops_after_fallback():
+    polls: dict = {}
+    m, *_ = await _grokchat_run(None, "0.5", expect_quiet=True, polls=polls)
+    assert m["via"] == "xai-fallback"
+    # 0.5 s of quiet at 0.05 s polling would add ~10 polls if the poll loop leaked.
+    assert polls["n"] - polls["at_fallback"] <= 1

@@ -334,6 +334,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await notify(p.session_id, {"type": "error", "message": str(exc)})
             return
         log.info("Grok Bot chat replied to %s in %.1fs", p.msg_id, time.monotonic() - started)
+        # This task IS p.timeout_task; hub.deliver cancels that, which would abort our own send.
+        p.timeout_task = None
         await hub.deliver(p.msg_id, answer.strip()[:MAX_REPLY_CHARS], via="grokchat")
 
     async def reply_timeout(p: Pending) -> None:
