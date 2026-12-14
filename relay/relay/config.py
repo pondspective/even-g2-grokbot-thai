@@ -84,7 +84,7 @@ class Settings:
     )
     grokchat_poll_s: float = field(default_factory=lambda: _poll_s(_env("GROKCHAT_POLL_S", "1")))
     # After the Bot's first reply, keep appending its follow-up messages (it often sends an ack first).
-    grokchat_followup_quiet_s: float = field(default_factory=lambda: float(_env("GROKCHAT_FOLLOWUP_QUIET_S", "8")))
+    grokchat_followup_quiet_s: float = field(default_factory=lambda: float(_env("GROKCHAT_FOLLOWUP_QUIET_S", "30")))
     grokchat_followup_max_s: float = field(default_factory=lambda: float(_env("GROKCHAT_FOLLOWUP_MAX_S", "60")))
 
     xai_chat_url: str = field(

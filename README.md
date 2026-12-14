@@ -206,7 +206,7 @@ npm run dev && npm run sim          # Even Hub simulator; automation API on :989
 | `GROKBOT_NAME` | required for grokchat | exact name of your Grok Bot |
 | `GROKCHAT_PREFIX` | `[แว่น G2 · ตอบสั้น ≤300 ตัวอักษร ไม่ใช้ markdown] ` | text added before each transcript sent to the Bot (asks for a short, plain answer) |
 | `GROKCHAT_POLL_S` | `1` | seconds between checks for the Bot's reply |
-| `GROKCHAT_FOLLOWUP_QUIET_S` | `8` | after the first reply, stop watching for more Bot messages after this many quiet seconds |
+| `GROKCHAT_FOLLOWUP_QUIET_S` | `30` | after the first reply, stop watching for more Bot messages after this many quiet seconds (a tool-using answer can arrive 10+ s after the Bot's acknowledgement) |
 | `GROKCHAT_FOLLOWUP_MAX_S` | `60` | longest time to keep watching for follow-up messages after the first reply |
 | `REPLY_TIMEOUT_S` | `120` (`30` with grokchat) | how long to wait for the Bot |
 | `FALLBACK_TO_XAI` | `false` (`true` with grokchat) | ask plain Grok if the Bot is late or fails |
