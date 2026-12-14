@@ -1,0 +1,164 @@
+"""Send the transcript into the user's Grok Bot chat and wait for the Bot's reply.
+
+This uses the RPCs the Grok Bot phone app uses, served by Cursor at api2.cursor.sh
+(GrokBotService, Connect protocol with JSON bodies). They are undocumented and may
+change without notice, so callers should keep a fallback (see BOT_MODE=grokchat).
+
+Flow: exchange the Cursor API key for an access token, find the Bot by name, note the
+newest transcript sequence number, send the message, then poll the transcript for the
+first new `send-message` entry (the Bot's reply).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import json
+import logging
+import time
+import uuid
+
+import httpx
+
+from .bot import BotError
+from .config import Settings
+
+log = logging.getLogger("relay.grokchat")
+
+SERVICE = "aiserver.v1.GrokBotService"
+SOURCE = "GROK_BOT_CLIENT_SURFACE_MOBILE"
+ACCEPTED = {
+    "GROK_BOT_USER_MESSAGE_DELIVERY_ACCEPTED_BOX",
+    "GROK_BOT_USER_MESSAGE_DELIVERY_ACCEPTED_TEMPORAL",
+    "GROK_BOT_USER_MESSAGE_DELIVERY_DUPLICATE",
+}
+
+
+def _seq(entry: dict) -> int:
+    """Sequence numbers arrive as strings or ints and may be absent (= 0)."""
+    best = 0
+    for key in ("seq", "updatedSeq"):
+        try:
+            best = max(best, int(entry.get(key) or 0))
+        except (TypeError, ValueError):
+            pass
+    return best
+
+
+def reply_text(entry: dict) -> str | None:
+    """Text of a transcript entry: base64 `body` holding JSON (or plain text). None if not decodable."""
+    try:
+        raw = base64.b64decode(entry.get("body") or "", validate=True).decode("utf-8")
+    except (binascii.Error, ValueError, TypeError):
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return raw.strip() or None
+    if isinstance(data, str):
+        return data.strip() or None
+    if not isinstance(data, dict):
+        return None
+    message = data.get("message")
+    for container in (message if isinstance(message, dict) else {}, data):
+        for key in ("content", "text"):
+            value = container.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return None
+
+
+class GrokChat:
+    def __init__(self, s: Settings, client: httpx.AsyncClient):
+        self.s = s
+        self.client = client
+        self._token: str | None = None
+        self._chat: dict | None = None
+
+    async def _exchange(self) -> str:
+        url = f"{self.s.cursor_api_url}/auth/exchange_user_api_key"
+        try:
+            r = await self.client.post(
+                url, headers={"Authorization": f"Bearer {self.s.cursor_api_key}"}, json={}, timeout=20
+            )
+        except httpx.HTTPError as exc:
+            raise BotError(f"Cursor token exchange failed: {exc}") from exc
+        if r.status_code != 200:
+            raise BotError(f"Cursor token exchange returned {r.status_code}")
+        try:
+            data = r.json()
+            token = data.get("accessToken") or data.get("access_token")
+        except (ValueError, AttributeError):
+            token = None
+        if not token:
+            raise BotError("Cursor token exchange returned no access token")
+        self._token = token
+        return token
+
+    async def _post(self, method: str, body: dict) -> httpx.Response:
+        token = self._token or await self._exchange()
+        try:
+            return await self.client.post(
+                f"{self.s.cursor_api_url}/{SERVICE}/{method}",
+                json=body,
+                headers={"Authorization": f"Bearer {token}", "Connect-Protocol-Version": "1"},
+                timeout=20,
+            )
+        except httpx.HTTPError as exc:
+            raise BotError(f"Grok Bot {method} unreachable: {exc}") from exc
+
+    async def _rpc(self, method: str, body: dict) -> dict:
+        r = await self._post(method, body)
+        if r.status_code in (401, 403):
+            self._token = None  # expired or revoked: exchange once more
+            r = await self._post(method, body)
+        if r.status_code != 200:
+            raise BotError(f"Grok Bot {method} returned {r.status_code}: {r.text[:200]}")
+        try:
+            return r.json()
+        except ValueError as exc:
+            raise BotError(f"Grok Bot {method} returned invalid JSON") from exc
+
+    async def _find_chat(self) -> dict:
+        if self._chat:
+            return self._chat
+        data = await self._rpc("ListGrokBotAgents", {"includeTeamAgents": False})
+        for agent in data.get("agents") or []:
+            if agent.get("name") == self.s.grokbot_name:
+                agent_id = agent.get("agentId") or agent.get("legacyAgentId") or agent.get("id")
+                if not agent_id:
+                    break
+                self._chat = {"agentId": agent_id, "sessionId": agent.get("viewerSessionId") or ""}
+                return self._chat
+        raise BotError(f"Grok Bot named {self.s.grokbot_name!r} not found in the account")
+
+    async def _entries(self, chat: dict) -> list[dict]:
+        data = await self._rpc("ListGrokBotTranscriptEntries", {**chat, "limit": 16})
+        return data.get("entries") or []
+
+    async def ask(self, text: str) -> str:
+        """Send `prefix + text` to the Bot and return its first reply. No timeout here: the caller bounds it."""
+        chat = await self._find_chat()
+        baseline = max([_seq(e) for e in await self._entries(chat)], default=0)
+        sent = await self._rpc(
+            "SendGrokBotUserMessage",
+            {
+                **chat,
+                "text": self.s.grokchat_prefix + text,
+                "messageId": str(uuid.uuid4()),
+                "sentAtMs": int(time.time() * 1000),
+                "source": SOURCE,
+            },
+        )
+        delivery = sent.get("delivery")
+        if not sent.get("dispatched") and delivery not in ACCEPTED:
+            raise BotError(f"Grok Bot refused the message: {delivery or sent}")
+        log.info("Sent message to Grok Bot chat, waiting for reply after seq %d", baseline)
+        while True:
+            await asyncio.sleep(self.s.grokchat_poll_s)
+            for entry in await self._entries(chat):
+                if entry.get("entryKind") == "send-message" and _seq(entry) > baseline:
+                    reply = reply_text(entry)
+                    if reply is not None:
+                        return reply

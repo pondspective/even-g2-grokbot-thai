@@ -66,6 +66,18 @@ class Settings:
     # If Grok Bot does not answer in time, ask the plain Grok model instead.
     fallback_to_xai: bool = field(default_factory=lambda: _env("FALLBACK_TO_XAI", "false").lower() == "true")
 
+    # BOT_MODE=grokchat: send into the Grok Bot chat through Cursor's (undocumented) GrokBotService RPCs.
+    cursor_api_key: str = field(default_factory=lambda: _env("CURSOR_API_KEY"))
+    cursor_api_url: str = field(default_factory=lambda: _env("CURSOR_API_URL", "https://api2.cursor.sh"))
+    grokbot_name: str = field(default_factory=lambda: _env("GROKBOT_NAME"))
+    # Prepended to every transcript: without the routine's instruction the Bot answers long and formatted.
+    grokchat_prefix: str = field(
+        default_factory=lambda: os.environ.get(
+            "GROKCHAT_PREFIX", "[แว่น G2 · ตอบสั้น ≤300 ตัวอักษร ไม่ใช้ markdown] "
+        )
+    )
+    grokchat_poll_s: float = field(default_factory=lambda: float(_env("GROKCHAT_POLL_S", "1")))
+
     xai_chat_url: str = field(
         default_factory=lambda: _env("XAI_CHAT_URL", "https://api.x.ai/v1/chat/completions")
     )
@@ -95,6 +107,8 @@ class Settings:
                 "GROKBOT_WEBHOOK_URL": self.grokbot_webhook_url,
                 "GROKBOT_WEBHOOK_KEY": self.grokbot_webhook_key,
             }
+        if self.bot_mode == "grokchat":
+            need |= {"CURSOR_API_KEY": self.cursor_api_key, "GROKBOT_NAME": self.grokbot_name}
         if self.live_stt == "mai":
             need["AZURE_SPEECH_KEY"] = self.azure_speech_key
             if not self.azure_speech_region and ".api.cognitive.microsoft.com" not in self.azure_speech_endpoint:

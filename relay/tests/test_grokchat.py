@@ -1,0 +1,123 @@
+import base64
+import json
+
+import httpx
+import pytest
+
+from relay.bot import BotError
+from relay.config import Settings
+from relay.grokchat import GrokChat, reply_text
+
+PREFIX = "[glasses] "
+
+
+def b64(obj) -> str:
+    raw = obj if isinstance(obj, str) else json.dumps(obj, ensure_ascii=False)
+    return base64.b64encode(raw.encode()).decode()
+
+
+class FakeCursor:
+    """Stateful stand-in for api2.cursor.sh."""
+
+    def __init__(self, delivery: dict | None = None, fail_agents_once: bool = False):
+        self.exchanges = 0
+        self.sent: list[dict] = []
+        self.polls_after_send = 0
+        self.fail_agents_once = fail_agents_once
+        self.delivery = delivery or {"dispatched": True}
+        self.entries = [{"seq": "5", "entryKind": "send-message", "body": b64({"message": {"content": "เก่า"}})}]
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/auth/exchange_user_api_key":
+            assert request.headers["authorization"] == "Bearer key-1"
+            self.exchanges += 1
+            return httpx.Response(200, json={"accessToken": f"tok-{self.exchanges}"})
+        assert request.headers["authorization"] == f"Bearer tok-{self.exchanges}"
+        body = json.loads(request.content or b"{}")
+        method = path.rsplit("/", 1)[-1]
+        if method == "ListGrokBotAgents":
+            if self.fail_agents_once:
+                self.fail_agents_once = False
+                return httpx.Response(401, json={"code": "unauthenticated"})
+            return httpx.Response(
+                200, json={"agents": [{"name": "Jarvis", "agentId": "a1", "viewerSessionId": "s1"}]}
+            )
+        if method == "SendGrokBotUserMessage":
+            self.sent.append(body)
+            return httpx.Response(200, json=self.delivery)
+        if method == "ListGrokBotTranscriptEntries":
+            if self.sent:
+                self.polls_after_send += 1
+                if self.polls_after_send == 2:
+                    self.entries.append(
+                        {"seq": 7, "entryKind": "send-message", "body": b64({"message": {"content": "สวัสดีครับ"}})}
+                    )
+            return httpx.Response(200, json={"entries": self.entries, "generation": "g"})
+        return httpx.Response(404)
+
+
+def make(monkeypatch, fake: FakeCursor, name: str = "Jarvis") -> tuple[GrokChat, httpx.AsyncClient]:
+    for k, v in {
+        "CURSOR_API_KEY": "key-1",
+        "CURSOR_API_URL": "http://cursor.test",
+        "GROKBOT_NAME": name,
+        "GROKCHAT_PREFIX": PREFIX,
+        "GROKCHAT_POLL_S": "0.01",
+    }.items():
+        monkeypatch.setenv(k, v)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(fake.handler))
+    return GrokChat(Settings(), client), client
+
+
+@pytest.mark.asyncio
+async def test_ask_returns_first_new_reply(monkeypatch):
+    fake = FakeCursor()
+    gc, client = make(monkeypatch, fake)
+    async with client:
+        assert await gc.ask("หวัดดี") == "สวัสดีครับ"
+    sent = fake.sent[0]
+    assert sent["text"] == PREFIX + "หวัดดี"
+    assert sent["agentId"] == "a1"
+    assert sent["sessionId"] == "s1"
+    assert sent["source"] == "GROK_BOT_CLIENT_SURFACE_MOBILE"
+
+
+@pytest.mark.asyncio
+async def test_reexchanges_token_on_401(monkeypatch):
+    fake = FakeCursor(fail_agents_once=True)
+    gc, client = make(monkeypatch, fake)
+    async with client:
+        assert await gc.ask("หวัดดี") == "สวัสดีครับ"
+    assert fake.exchanges == 2
+
+
+@pytest.mark.asyncio
+async def test_unknown_bot_raises(monkeypatch):
+    gc, client = make(monkeypatch, FakeCursor(), name="Nope")
+    async with client:
+        with pytest.raises(BotError, match="Nope"):
+            await gc.ask("hi")
+
+
+@pytest.mark.asyncio
+async def test_refused_delivery_raises(monkeypatch):
+    fake = FakeCursor(delivery={"delivery": "GROK_BOT_USER_MESSAGE_DELIVERY_REFUSED"})
+    gc, client = make(monkeypatch, fake)
+    async with client:
+        with pytest.raises(BotError):
+            await gc.ask("hi")
+
+
+def test_reply_text_variants():
+    assert reply_text({"body": b64({"text": "a"})}) == "a"
+    assert reply_text({"body": b64({"content": "b"})}) == "b"
+    assert reply_text({"body": b64("plain ไทย")}) == "plain ไทย"
+    assert reply_text({"body": "!!not base64!!"}) is None
+
+
+def test_missing_requires_cursor_settings_for_grokchat(monkeypatch):
+    monkeypatch.setenv("BOT_MODE", "grokchat")
+    monkeypatch.delenv("CURSOR_API_KEY", raising=False)
+    monkeypatch.delenv("GROKBOT_NAME", raising=False)
+    assert {"CURSOR_API_KEY", "GROKBOT_NAME"} <= set(Settings().missing())
