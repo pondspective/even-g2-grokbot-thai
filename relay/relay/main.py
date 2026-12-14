@@ -43,6 +43,12 @@ from .stt import SttError, SttSession
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("relay")
 
+
+class ReplyIn(BaseModel):
+    msg_id: str
+    text: str
+
+
 MAX_REPLY_CHARS = 1200  # the glasses show about 4 short pages; longer replies get cut
 MAX_UTTERANCE_BYTES = 16000 * 2 * 300  # 5 minutes of PCM16 mono
 MIN_UTTERANCE_BYTES = 16000 * 2 // 4  # under 0.25 s is not worth a Paxa call
@@ -113,10 +119,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/healthz")
     async def healthz() -> dict:
         return {"ok": True, "bot_mode": s.bot_mode, "pending": len(hub.pending)}
-
-    class ReplyIn(BaseModel):
-        msg_id: str
-        text: str
 
     @app.post("/reply")
     async def reply_http(body: ReplyIn, request: Request):

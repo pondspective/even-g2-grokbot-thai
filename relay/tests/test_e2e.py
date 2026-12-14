@@ -110,6 +110,11 @@ async def test_round_trip():
         # MCP without the bearer token is refused.
         async with httpx.AsyncClient() as hc:
             assert (await hc.post(f"{relay_url}/mcp", json={})).status_code == 401
+            # /reply: refused without the bearer, accepted with it (regression: used to 422).
+            body = {"msg_id": "x", "text": "hi"}
+            assert (await hc.post(f"{relay_url}/reply", json=body)).status_code == 401
+            ok = await hc.post(f"{relay_url}/reply", json=body, headers={"Authorization": "Bearer test-mcp"})
+            assert ok.status_code == 200 and "delivered" in ok.json()
 
         async with websockets.connect(f"ws://127.0.0.1:{relay_port}/ws?token=test-app") as ws:
             assert json.loads(await ws.recv())["type"] == "ready"
