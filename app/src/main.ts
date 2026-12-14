@@ -113,11 +113,40 @@ function inputType(e: EvenHubEvent): OsEventTypeList | undefined {
   return inputs.some(x => x != null) ? OsEventTypeList.CLICK_EVENT : undefined
 }
 
+// ---------------------------------------------------------------- STT indicator (phone page)
+const STT_NAMES: Record<string, string> = {
+  mai: 'MAI-Transcribe-2.5',
+  paxa: 'Paxa STT Lite (preview)',
+  grok: 'Grok STT',
+}
+const sttName = (k?: string) => (k ? STT_NAMES[k] ?? k : '?')
+
+function sttIndicator() {
+  const el = document.getElementById('stt')
+  let configured: string | undefined // final pass the relay is set to use
+  let lastUsed: string | undefined // engine behind the most recent transcript
+  let connected = false
+  const render = () => {
+    if (!el) return
+    if (!connected && !configured) { el.textContent = 'STT: ยังไม่เชื่อมต่อ relay'; return }
+    const used = lastUsed
+      ? ` · ครั้งล่าสุด: <b>${sttName(lastUsed)}</b>${configured && lastUsed !== configured ? ' <span class="warn">(สำรอง/fallback)</span>' : ''}`
+      : ''
+    el.innerHTML = `STT สด: <b>${STT_NAMES.grok}</b> → ฉบับสุดท้าย: <b>${configured === 'grok' ? STT_NAMES.grok : sttName(configured)}</b>${used}`
+  }
+  return {
+    ready(final?: string) { configured = final; connected = true; render() },
+    used(engine?: string) { lastUsed = engine; render() },
+    connection(ok: boolean) { connected = ok; render() },
+  }
+}
+
 // ---------------------------------------------------------------- app
 type Phase = 'idle' | 'listening' | 'waiting' | 'reply' | 'error'
 
 async function main() {
   const log = phoneLog()
+  const sttInfo = sttIndicator()
   const bridge = await waitForEvenAppBridge()
   const settings = await loadSettings(bridge)
   bindSettingsForm(bridge, settings)
@@ -204,11 +233,15 @@ async function main() {
   let relay: RelayClient | undefined
   const onRelay = (m: RelayMessage) => {
     switch (m.type) {
+      case 'ready':
+        sttInfo.ready(m.final_stt)
+        break
       case 'partial':
         if (phase === 'listening') { transcript = m.text; draw() }
         else if (phase === 'waiting') { question = m.text; draw() } // Grok's last words after release
         break
       case 'sent':
+        sttInfo.used(m.stt ?? 'grok')
         question = m.text // final text (MAI's whole-clip pass, Paxa as 2nd choice)
         finalizing = false
         phase = 'waiting'
@@ -240,7 +273,7 @@ async function main() {
     }
   }
   if (settings.relayUrl && settings.token) {
-    relay = new RelayClient(settings.relayUrl, settings.token, onRelay, ok => { log(ok ? 'relay connected' : 'relay disconnected'); if (phase === 'idle') draw() })
+    relay = new RelayClient(settings.relayUrl, settings.token, onRelay, ok => { log(ok ? 'relay connected' : 'relay disconnected'); sttInfo.connection(ok); if (phase === 'idle') draw() })
     relay.connect()
   } else {
     errorText = T.noRelay

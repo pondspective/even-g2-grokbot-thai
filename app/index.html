@@ -12,11 +12,15 @@
       input, select, button { font-size: 15px; padding: 8px; border-radius: 6px; border: 1px solid #444; background: #1c1c1c; color: #eee; }
       button { background: #2d6cdf; border: 0; }
       #preview canvas { width: 100%; image-rendering: pixelated; border: 1px solid #333; background: #000; filter: sepia(1) hue-rotate(60deg) saturate(4); }
+      #stt { font-size: 13px; margin: 0 0 12px; padding: 8px 10px; border: 1px solid #333; border-radius: 6px; background: #1c1c1c; color: #aaa; line-height: 1.5; }
+      #stt b { color: #eee; font-weight: 600; }
+      #stt .warn { color: #f0b429; }
       #log { font: 11px ui-monospace, monospace; white-space: pre-wrap; color: #8a8; max-height: 30vh; overflow: auto; }
     </style>
   </head>
   <body>
     <h1>Even G2 × Grok Bot (ภาษาไทย)</h1>
+    <div id="stt">STT: connecting…</div>
     <div id="preview"></div>
     <form id="settings">
       <label>Relay URL <input name="relayUrl" placeholder="wss://your-relay.run.app/ws" /></label>
