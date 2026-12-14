@@ -35,6 +35,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel
 
 from . import azure_mai, bot, paxa
+from .grokchat import GrokChat
 from .mai_live import MaiLiveSession
 from .config import Settings
 from .hub import Hub, Pending
@@ -66,6 +67,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     hub = Hub()
     http = httpx.AsyncClient()
+    chat = GrokChat(s, http) if s.bot_mode == "grokchat" else None
 
     # ----- MCP server Grok Bot connects to ---------------------------------
     mcp = MCPServer(
@@ -293,15 +295,46 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 answer = await bot.ask_xai(s, http, text)
                 await hub.deliver(msg_id, answer, via="xai")
                 return
+            if chat is not None:
+                p.timeout_task = asyncio.create_task(grokchat_turn(p, chat))
+                return
             await bot.send_to_grokbot(s, http, msg_id, text)
             p.timeout_task = asyncio.create_task(reply_timeout(p))
         except bot.BotError as exc:
             hub.pending.pop(msg_id, None)
             log.error("%s", exc)
-            if s.fallback_to_xai and s.bot_mode == "grokbot":
+            if s.fallback_to_xai and s.bot_mode in ("grokbot", "grokchat"):
                 await fallback(p, reason=str(exc))
             else:
                 await notify(sid, {"type": "error", "message": str(exc)})
+
+    async def grokchat_turn(p: Pending, chat: GrokChat) -> None:
+        """Send into the Bot's chat and wait for its first reply, bounded by REPLY_TIMEOUT_S."""
+        started = time.monotonic()
+        try:
+            answer = await asyncio.wait_for(chat.ask(p.text), s.reply_timeout_s)
+        except asyncio.TimeoutError:
+            if p.msg_id not in hub.pending:
+                return
+            log.warning("Grok Bot chat gave no reply for %s within %.1fs", p.msg_id, s.reply_timeout_s)
+            if s.fallback_to_xai:
+                await fallback(p, reason="timeout")
+            else:
+                hub.pending.pop(p.msg_id, None)
+                await notify(p.session_id, {"type": "status", "text": "Grok Bot ยังไม่ตอบ ดูในแชทของ Bot"})
+            return
+        except bot.BotError as exc:
+            log.error("%s", exc)
+            if p.msg_id not in hub.pending:
+                return
+            if s.fallback_to_xai:
+                await fallback(p, reason=str(exc))
+            else:
+                hub.pending.pop(p.msg_id, None)
+                await notify(p.session_id, {"type": "error", "message": str(exc)})
+            return
+        log.info("Grok Bot chat replied to %s in %.1fs", p.msg_id, time.monotonic() - started)
+        await hub.deliver(p.msg_id, answer.strip()[:MAX_REPLY_CHARS], via="grokchat")
 
     async def reply_timeout(p: Pending) -> None:
         await asyncio.sleep(s.reply_timeout_s)

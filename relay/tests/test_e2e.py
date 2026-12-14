@@ -189,3 +189,102 @@ async def test_timeout_falls_back_to_plain_grok():
         bot.should_exit = True
         stt_server.close()
         await asyncio.sleep(0.2)
+
+
+def _grokchat_fake(reply_text: str | None, sent: list[str]) -> FastAPI:
+    """Fake Cursor GrokBotService + xAI /chat. reply_text=None: the Bot never answers."""
+    import base64
+
+    fake = FastAPI()
+    entries: list[dict] = []
+
+    def b64(content: str) -> str:
+        return base64.b64encode(json.dumps({"message": {"content": content}}).encode()).decode()
+
+    @fake.post("/auth/exchange_user_api_key")
+    async def exchange():
+        return {"accessToken": "t"}
+
+    @fake.post("/aiserver.v1.GrokBotService/ListGrokBotAgents")
+    async def agents():
+        return {"agents": [{"name": "Jarvis", "agentId": "a1", "viewerSessionId": "s1"}]}
+
+    @fake.post("/aiserver.v1.GrokBotService/ListGrokBotTranscriptEntries")
+    async def entries_():
+        return {"entries": entries}
+
+    @fake.post("/aiserver.v1.GrokBotService/SendGrokBotUserMessage")
+    async def send(request: Request):
+        body = await request.json()
+        sent.append(body["text"])
+        if reply_text is not None:
+            entries.append({"seq": "1", "entryKind": "send-message", "body": b64(reply_text)})
+        return {"dispatched": True}
+
+    @fake.post("/chat")
+    async def chat():
+        return {"choices": [{"message": {"content": "ตอบจาก Grok โดยตรง"}}]}
+
+    return fake
+
+
+async def _grokchat_run(reply_text: str | None, reply_timeout: str, expect_quiet: bool = False):
+    relay_port, cursor_port, stt_port = free_port(), free_port(), free_port()
+    sent: list[str] = []
+    os.environ.update({
+        "RELAY_APP_TOKEN": "test-app", "MCP_TOKEN": "test-mcp", "XAI_API_KEY": "test-xai",
+        "XAI_STT_URL": f"ws://127.0.0.1:{stt_port}/v1/stt",
+        "XAI_CHAT_URL": f"http://127.0.0.1:{cursor_port}/chat",
+        "BOT_MODE": "grokchat", "CURSOR_API_KEY": "test-cursor",
+        "CURSOR_API_URL": f"http://127.0.0.1:{cursor_port}", "GROKBOT_NAME": "Jarvis",
+        "GROKCHAT_POLL_S": "0.05", "REPLY_TIMEOUT_S": reply_timeout,
+        "FALLBACK_TO_XAI": "true", "FINAL_STT": "grok", "LIVE_STT": "grok",
+    })
+    from relay.main import create_app
+
+    stt_server = await websockets.serve(fake_stt, "127.0.0.1", stt_port)
+    relay = await start_uvicorn(create_app(), relay_port)
+    cursor = await start_uvicorn(_grokchat_fake(reply_text, sent), cursor_port)
+    try:
+        async with websockets.connect(f"ws://127.0.0.1:{relay_port}/ws?token=test-app") as ws:
+            await ws.recv()
+            await ws.send(json.dumps({"type": "start"}))
+            for _ in range(5):
+                await ws.send(b"\x00\x00" * 1600)
+            await ws.send(json.dumps({"type": "stop"}))
+            sent_msg = None
+            while True:
+                m = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
+                if m["type"] == "sent":
+                    sent_msg = m
+                if m["type"] == "reply":
+                    break
+            extra = None
+            if expect_quiet:
+                await asyncio.sleep(0.5)
+                try:
+                    extra = await asyncio.wait_for(ws.recv(), timeout=0.1)
+                except asyncio.TimeoutError:
+                    extra = None
+            return m, sent_msg, sent, extra
+    finally:
+        relay.should_exit = True
+        cursor.should_exit = True
+        stt_server.close()
+        await asyncio.sleep(0.2)
+
+
+@pytest.mark.asyncio
+async def test_grokchat_round_trip():
+    m, sent_msg, sent, _ = await _grokchat_run("พรุ่งนี้มีโอกาสฝนตก 60%", "10")
+    assert m["via"] == "grokchat" and m["text"] == "พรุ่งนี้มีโอกาสฝนตก 60%"
+    assert m["msg_id"] == sent_msg["msg_id"]
+    assert len(sent) == 1 and sent[0].endswith("สวัสดีครับ พรุ่งนี้ฝนตกไหม")
+
+
+@pytest.mark.asyncio
+async def test_grokchat_timeout_falls_back():
+    m, _, sent, extra = await _grokchat_run(None, "0.5", expect_quiet=True)
+    assert m["via"] == "xai-fallback" and m["text"] == "ตอบจาก Grok โดยตรง"
+    assert len(sent) == 1
+    assert extra is None  # poll task was cancelled: no second reply
