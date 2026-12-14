@@ -6,10 +6,10 @@ Protocol (docs.x.ai, speech-to-text page):
   * server sends `transcript.partial` with `text`, `is_final`, `speech_final`
   * client sends {"type": "audio.done"}, server answers `transcript.done` and closes
 
-Assumption to verify on the first real run: each `is_final=true` event carries only
-the newly locked chunk (not the whole utterance so far). `SttSession.text` joins
-the locked chunks. If Grok turns out to send cumulative text, set
-STT_CUMULATIVE_FINALS=true and the latest locked text replaces the old one.
+Verified on a real Thai clip (2026-12-14): a phrase arrives as several `is_final` chunks,
+then one `speech_final=true` message that repeats the whole phrase. `SttSession.text` keeps the
+speech_final text and drops the chunks it repeats. If a future Grok version sends cumulative
+text, set STT_CUMULATIVE_FINALS=true and the latest locked text replaces the old one.
 """
 
 from __future__ import annotations
@@ -48,7 +48,8 @@ class SttSession:
         self._done = asyncio.Event()
         self._pending: list[bytes] = []
         self._pending_bytes = 0
-        self._locked: list[str] = []
+        self._locked: list[str] = []   # phrases closed by speech_final
+        self._segment: list[str] = []  # is_final chunks of the phrase still open
         self._interim = ""
         self._reader: asyncio.Task | None = None
         self._error: str | None = None
@@ -57,7 +58,7 @@ class SttSession:
     # ----- public -----------------------------------------------------------
     @property
     def text(self) -> str:
-        parts = [*self._locked, self._interim] if self._interim else list(self._locked)
+        parts = [*self._locked, *self._segment, *([self._interim] if self._interim else [])]
         return " ".join(p.strip() for p in parts if p.strip())
 
     async def open(self) -> None:
@@ -161,8 +162,13 @@ class SttSession:
         if msg.get("is_final"):
             if self._cumulative:
                 self._locked = [text] if text else self._locked
+            elif msg.get("speech_final"):
+                # Grok closes a phrase with one message repeating the whole phrase, after sending it
+                # in is_final chunks. Keep the repeat, drop the chunks, or every phrase shows twice.
+                self._locked.append(text or " ".join(self._segment))
+                self._segment = []
             elif text:
-                self._locked.append(text)
+                self._segment.append(text)
             self._interim = ""
         else:
             self._interim = text

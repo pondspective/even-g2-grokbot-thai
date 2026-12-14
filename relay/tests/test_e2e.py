@@ -51,8 +51,10 @@ async def fake_stt(ws: websockets.ServerConnection):
                 sent_chunk = True
             continue
         if json.loads(msg).get("type") == "audio.done":
+            # Real Grok: more is_final chunks, then speech_final repeating the whole phrase.
+            await ws.send(json.dumps({"type": "transcript.partial", "text": "พรุ่งนี้ฝนตกไหม", "is_final": True}))
             await ws.send(json.dumps({
-                "type": "transcript.partial", "text": "พรุ่งนี้ฝนตกไหม", "is_final": True, "speech_final": True,
+                "type": "transcript.partial", "text": "สวัสดีครับ พรุ่งนี้ฝนตกไหม", "is_final": True, "speech_final": True,
             }))
             await ws.send(json.dumps({"type": "transcript.done", "duration": 1.2}))
             return
