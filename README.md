@@ -135,6 +135,25 @@ These steps follow the Grok Bot docs (Routine triggers, MCP support). The exact 
 - that Paxa accepts `vocabulary` as a repeated multipart field (the docs list the parameter but show no multipart example). If Paxa rejects it, leave `STT_KEYTERMS` empty for the Paxa pass.
 - whether Grok STT's `is_final` events carry only the new chunk (assumed) or the whole text so far. If the transcript repeats itself, set `STT_CUMULATIVE_FINALS=true`.
 
+### Grok Bot chat mode (BOT_MODE=grokchat)
+An alternative to the routine webhook in step 3. The relay sends your glasses transcript into your Grok Bot chat and reads the Bot's reply back from that chat.
+
+Measured latency (time to reply): 6.3 to 8.4 s, versus 38 to 68 s for the routine webhook (`BOT_MODE=grokbot`).
+
+**Caveat:** this uses undocumented Cursor RPCs at `api2.cursor.sh`, the same calls the Grok Bot phone app makes. They may break without notice. When that happens, plain Grok answers instead (`FALLBACK_TO_XAI` defaults to `true` in this mode).
+
+Key setup:
+1. In the Cursor dashboard, go to API Keys and create a **User** key.
+2. Store it and let Cloud Run read it (as in step 1):
+   ```bash
+   printf %s "<cursor key>" | gcloud secrets create cursor-api-key --data-file=-
+   # grant secretAccessor on cursor-api-key, as in step 1
+   ```
+3. Deploy, with `GROKBOT_NAME` set to the exact name of your Bot:
+   ```bash
+   PROJECT=YOUR_PROJECT BOT_MODE=grokchat GROKBOT_NAME=YourBot ./deploy/cloudrun.sh
+   ```
+
 ### AWS instead of GCP
 App Runner doesn't support WebSockets and is closed to new customers, so use a small EC2 or Lightsail instance:
 `docker build -t relay relay && docker run -d --env-file relay.env -p 8080:8080 relay`, with Caddy in front for automatic HTTPS
@@ -178,11 +197,15 @@ npm run dev && npm run sim          # Even Hub simulator; automation API on :989
 |---|---|---|
 | `RELAY_APP_TOKEN` | required | token the glasses app sends |
 | `XAI_API_KEY` | required | xAI key for STT (and plain Grok) |
-| `BOT_MODE` | `grokbot` | `grokbot` or `xai` |
+| `BOT_MODE` | `grokbot` | `grokbot`, `grokchat` or `xai` (see "Grok Bot chat mode" below) |
 | `MCP_TOKEN` | required for grokbot | Bearer Grok Bot uses on `/mcp` and `/reply` |
 | `GROKBOT_WEBHOOK_URL` / `_KEY` | required for grokbot | from the routine's Webhook section |
-| `REPLY_TIMEOUT_S` | `120` | how long to wait for the Bot |
-| `FALLBACK_TO_XAI` | `false` | ask plain Grok if the Bot is late or fails |
+| `CURSOR_API_KEY` | required for grokchat | Cursor User API key, used for the Grok Bot chat calls |
+| `GROKBOT_NAME` | required for grokchat | exact name of your Grok Bot |
+| `GROKCHAT_PREFIX` | `[แว่น G2 · ตอบสั้น ≤300 ตัวอักษร ไม่ใช้ markdown] ` | text added before each transcript sent to the Bot (asks for a short, plain answer) |
+| `GROKCHAT_POLL_S` | `1` | seconds between checks for the Bot's reply |
+| `REPLY_TIMEOUT_S` | `120` (`30` with grokchat) | how long to wait for the Bot |
+| `FALLBACK_TO_XAI` | `false` (`true` with grokchat) | ask plain Grok if the Bot is late or fails |
 | `STT_LANGUAGE` | `th` | Grok STT language code |
 | `STT_KEYTERMS` | empty | comma-separated words to bias STT (names, brands: `FrontRunnr,Even G2`); sent to Grok as `keyterm` and Paxa as `vocabulary` |
 | `LIVE_STT` | `grok` | live text while you talk: `grok` (default) or `mai` (MAI-Transcribe-2-Streaming through the Azure Speech SDK, **public preview, no SLA**; reuses `AZURE_SPEECH_KEY`). It takes the region from a regional endpoint like `https://southeastasia.api.cognitive.microsoft.com`, or set `AZURE_SPEECH_REGION`. No phrase list: `STT_KEYTERMS` is not used. On one 12 s Thai clip it was clean but misheard one phrase ("Cinema Land"), so compare on your voice with `score_stt.py` before switching |
