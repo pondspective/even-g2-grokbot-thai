@@ -6,6 +6,8 @@
 //   reply in place and keeps the page you are on.
 // - A reply to an older question never takes over while a newer question is in flight.
 // - The status line always says what the app is doing, with a timer while you wait.
+// - A reply screen goes dark 60 s after the reply arrived or you last touched the glasses. A touch
+//   while dark only brings the reply back. A new reply, a follow-up or an error lights it too.
 //
 // Pure state: no SDK, no DOM. Times are passed in so tests can control them.
 
@@ -14,6 +16,7 @@ export interface Reply { id: string; question: string; text: string }
 
 const MAX_REPLIES = 10
 const START_ERROR_MS = 3000 // an error this soon after "start" means the live STT could not open
+export const SLEEP_AFTER_MS = 60_000 // a reply stays lit this long after it arrives or after your last touch
 
 export class Conversation {
   mode: Mode = 'idle'
@@ -33,9 +36,39 @@ export class Conversation {
   private askedAt = 0
   private dropped = new Set<string>() // questions the user backed out of: answers are kept, never pushed on screen
   private dropNextSent = false // backed out before the relay said which msg_id the question got
+  private sleeping = false
+  private lastActivity = 0
 
   get shown(): Reply | undefined {
     return this.mode === 'reply' ? this.replies[this.view] : undefined
+  }
+
+  /** The screen should be dark. Only a reply screen sleeps, so any other mode lights it again. */
+  get asleep(): boolean {
+    return this.sleeping && this.mode === 'reply'
+  }
+
+  /** Any touch on the glasses: restarts the 60 s before a reply screen goes dark. */
+  activity(now: number): void {
+    this.lastActivity = now
+  }
+
+  /** Once a second. Returns true when the screen just went dark (redraw it black). */
+  tick(now: number): boolean {
+    if (this.mode !== 'reply' || this.sleeping || now - this.lastActivity < SLEEP_AFTER_MS) return false
+    this.sleeping = true
+    return true
+  }
+
+  /**
+   * A touch or a new reply. Returns true when the screen was dark: the reply comes back, and a
+   * touch should do nothing else (so a tap to look again does not start a recording).
+   */
+  wake(now: number): boolean {
+    const was = this.asleep
+    this.sleeping = false
+    this.lastActivity = now
+    return was
   }
 
   start(now: number): void {
@@ -83,6 +116,7 @@ export class Conversation {
   }
 
   reply(id: string, text: string): void {
+    this.sleeping = false // news, even a follow-up in place or a "+1 new": light the screen
     let index = this.indexOf(id)
     if (index >= 0) this.replies[index] = { ...this.replies[index], text }
     else {

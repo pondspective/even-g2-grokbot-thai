@@ -233,8 +233,10 @@ async function main() {
 
   async function drawOnce() {
     const m = model()
+    const dark = convo.asleep // black emits no light on the G2: as good as display off
     if (settings.display === 'text') {
-      const body = m.lines ? m.lines.join('\n') : m.body
+      const body = dark ? ' ' : m.lines ? m.lines.join('\n') : m.body
+      if (dark) m.header = ' '
       await bridge.textContainerUpgrade(new TextContainerUpgrade({ containerID: HEADER_ID, containerName: 'header', content: m.header }))
       await bridge.textContainerUpgrade(new TextContainerUpgrade({ containerID: BODY_ID, containerName: 'body', content: body }))
       return
@@ -243,7 +245,13 @@ async function main() {
     // While listening, keep the newest words in view.
     if (!m.lines && lines.length > LINES_PER_PAGE) lines = lines.slice(-LINES_PER_PAGE)
     const screen: ScreenModel = { header: m.header, lines, footer: m.footer }
-    const tiles = splitTiles(renderGray(ctx, screen))
+    let gray: Uint8Array
+    if (dark) {
+      ctx.fillStyle = '#000'
+      ctx.fillRect(0, 0, SCREEN_W, SCREEN_H) // the phone preview goes dark too
+      gray = new Uint8Array(SCREEN_W * SCREEN_H)
+    } else gray = renderGray(ctx, screen)
+    const tiles = splitTiles(gray)
     for (let i = 0; i < tiles.length; i++) {
       if (samePixels(sentTiles[i], tiles[i].pixels)) continue
       const res = await bridge.updateImageRawData(new ImageRawDataUpdate({
@@ -284,6 +292,7 @@ async function main() {
         break
       case 'reply':
         convo.reply(m.msg_id, m.text) // stays off screen while you are recording
+        convo.wake(Date.now()) // lit, and 60 s from now before it goes dark
         log(`reply ${m.msg_id} via ${m.via}${listening ? ' (kept: recording)' : ''}`)
         draw()
         break
@@ -306,7 +315,10 @@ async function main() {
   }
 
   // Tick the timers on the status line ("● REC 0:07", "▷ Bot thinking 6s"). Only changed tiles are sent.
+  // A reply left alone for 60 s goes dark (convo.ts).
   setInterval(() => {
+    if (convo.tick(Date.now())) { log('screen dark: tap or swipe to see the reply again'); draw(); return }
+    if (convo.asleep) return
     if (listening || convo.awaiting || convo.mode === 'transcribing' || convo.mode === 'waiting') draw()
   }, 1000)
 
@@ -361,6 +373,13 @@ async function main() {
       return
     }
     const type = inputType(event)
+    // Every touch restarts the 60 s. While the screen is dark, a tap, swipe or double tap only brings
+    // the reply back. Press and hold is deliberate, so it wakes and starts talking. Opening the menu wakes too.
+    const touch = type === OsEventTypeList.CLICK_EVENT || type === OsEventTypeList.DOUBLE_CLICK_EVENT
+      || type === OsEventTypeList.SCROLL_TOP_EVENT || type === OsEventTypeList.SCROLL_BOTTOM_EVENT
+    if (touch || type === OsEventTypeList.LONG_PRESS_EVENT || type === OsEventTypeList.FOREGROUND_ENTER_EVENT) {
+      if (convo.wake(Date.now()) && touch) { log('screen lit'); draw(); return }
+    }
     switch (type) {
       case OsEventTypeList.CLICK_EVENT:
         void (listening ? stopListening() : startListening())
