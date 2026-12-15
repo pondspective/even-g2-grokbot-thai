@@ -257,3 +257,53 @@ test('hints name the gestures that work in each state; Ready offers exit', () =>
   assert.equal(c.hint(1), 'tap: talk · double tap/menu: back')
   assert.equal(c.hint(2), 'swipe: read · tap: talk · double tap/menu: back')
 })
+
+// Sleep: a reply stays on screen for 60 s after it arrives or after your last touch, then the
+// screen goes dark (black tiles: no light on the G2). main.ts calls wake() when a reply arrives
+// and activity() on every input; tick() once a second.
+test('a reply screen goes dark 60 s after the last activity, and only the reply screen does', () => {
+  const c = new Conversation()
+  c.activity(0)
+  assert.equal(c.tick(120_000), false) // Ready never sleeps
+  asked(c)
+  assert.equal(c.tick(120_000), false) // nor does waiting for the Bot
+  c.reply('q1', 'a')
+  c.wake(10_000) // the reply arrived
+  assert.equal(c.tick(69_999), false)
+  c.activity(30_000) // a swipe to the next page
+  assert.equal(c.tick(89_999), false)
+  assert.equal(c.tick(90_000), true)
+  assert.equal(c.asleep, true)
+  assert.equal(c.tick(100_000), false) // already asleep: nothing to redraw
+})
+
+test('a touch while asleep only wakes: the same reply and page come back, and the timer restarts', () => {
+  const c = new Conversation()
+  asked(c)
+  c.reply('q1', 'a')
+  c.wake(0)
+  c.scroll(1, () => 3)
+  c.tick(60_000)
+  assert.equal(c.wake(200_000), true) // consumed: the caller does nothing else with this touch
+  assert.equal(c.asleep, false)
+  assert.equal(c.mode, 'reply')
+  assert.equal(c.shown?.id, 'q1')
+  assert.equal(c.page, 1)
+  assert.equal(c.wake(200_500), false) // awake: the touch does its usual job
+  assert.equal(c.tick(260_499), false)
+  assert.equal(c.tick(260_500), true)
+})
+
+test('a follow-up or an error lights the screen again without a touch', () => {
+  const c = new Conversation()
+  asked(c)
+  c.reply('q1', 'กำลังเช็กอีเมลให้ครับ')
+  c.wake(0)
+  c.tick(60_000)
+  c.reply('q1', 'กำลังเช็กอีเมลให้ครับ\nมีอีเมลใหม่ 2 ฉบับ') // the Bot's follow-up
+  assert.equal(c.asleep, false)
+  c.tick(200_000)
+  c.fail('relay down')
+  assert.equal(c.asleep, false)
+  assert.equal(c.mode, 'error')
+})
