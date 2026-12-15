@@ -2,7 +2,9 @@
 //
 // Tap (or press and hold) on the glasses: listen. Tap again (or let go): send.
 // The relay transcribes Thai with Grok STT, gives it to your Grok Bot, and the
-// Bot's answer comes back here. Swipe to page through it. Double tap to exit.
+// Bot's answer comes back here. Swipe to page through it (and back to earlier
+// replies). Double tap cancels or goes back; exit is "Close" in the system menu.
+// What is on screen, and when a reply may take over, lives in convo.ts.
 
 import {
   AudioInputSource,
@@ -13,6 +15,8 @@ import {
   ImageRawDataUpdate,
   ImageRawDataUpdateResult,
   OsEventTypeList,
+  RebuildPageContainer,
+  StartUpPageCreateResult,
   TextContainerProperty,
   TextContainerUpgrade,
   waitForEvenAppBridge,
@@ -22,6 +26,7 @@ import {
   paginate, renderGray, samePixels, splitTiles, wrapText,
 } from './render'
 import { RelayClient, type RelayMessage } from './relay'
+import { Conversation, type Reply } from './convo'
 
 // ---------------------------------------------------------------- settings
 type DisplayMode = 'image' | 'text'
@@ -46,22 +51,14 @@ async function loadSettings(bridge: EvenAppBridge): Promise<Settings> {
   } catch { return DEFAULTS }
 }
 
-// ---------------------------------------------------------------- UI text (Thai)
+// ---------------------------------------------------------------- UI text
+// Body text is Thai. The status line and hints (convo.ts) are symbols + short English.
 const T = {
-  ready: 'Grok Bot · พร้อม',
   tapToTalk: 'แตะเพื่อพูด หรือกดค้างไว้แล้วพูด',
-  hint: 'แตะ: พูด/ส่ง · ปัด: เลื่อนหน้า · แตะ 2 ครั้ง: ออก',
-  listening: '● กำลังฟัง…',
   speakNow: 'พูดได้เลย…',
-  tapToSend: 'แตะอีกครั้งเพื่อส่ง',
-  waiting: 'ส่งให้ Grok Bot แล้ว รอคำตอบ…',
-  finalizing: 'กำลังถอดความให้แม่นขึ้น…',
   you: 'คุณ: ',
-  answer: 'Grok Bot',
-  page: 'หน้า',
-  replyHint: 'ปัด: เลื่อน · แตะ: ถามต่อ',
   offline: 'ยังเชื่อมต่อ relay ไม่ได้',
-  error: 'ผิดพลาด',
+  micFailed: 'เปิดไมค์ไม่ได้',
   noRelay: 'ตั้งค่า Relay URL และ token ในแอปบนมือถือก่อน',
 }
 
@@ -71,11 +68,13 @@ const HEADER_ID = 2
 const BODY_ID = 3
 const TILE_BASE_ID = 10
 
-function imagePage() {
+// withZ = false leaves out zOrderIndex, for glasses firmware that predates it.
+function imagePage(withZ = true) {
+  const z = (n: number) => (withZ ? { zOrderIndex: n } : {})
   const tiles = [0, 1, 2, 3].map(i => new ImageContainerProperty({
     containerID: TILE_BASE_ID + i, containerName: `tile-${i}`,
     xPosition: (i % 2) * TILE_W, yPosition: Math.floor(i / 2) * TILE_H,
-    width: TILE_W, height: TILE_H, zOrderIndex: i + 1,
+    width: TILE_W, height: TILE_H, ...z(i + 1),
   }))
   return {
     containerTotalNum: 5,
@@ -83,7 +82,7 @@ function imagePage() {
     textObject: [new TextContainerProperty({
       containerID: CAPTURE_ID, containerName: 'capture',
       xPosition: 0, yPosition: 0, width: SCREEN_W, height: SCREEN_H,
-      borderWidth: 0, paddingLength: 0, content: ' ', isEventCapture: 1, zOrderIndex: 0,
+      borderWidth: 0, paddingLength: 0, content: ' ', isEventCapture: 1, ...z(0),
     })],
     imageObject: tiles,
   }
@@ -144,8 +143,6 @@ function sttIndicator() {
 }
 
 // ---------------------------------------------------------------- app
-type Phase = 'idle' | 'listening' | 'waiting' | 'reply' | 'error'
-
 async function main() {
   const log = phoneLog()
   const sttInfo = sttIndicator()
@@ -159,20 +156,39 @@ async function main() {
   const ctx = canvas.getContext('2d', { willReadFrequently: true })!
   document.getElementById('preview')?.appendChild(canvas) // phone shows what the glasses show
 
-  let phase: Phase = 'idle'
-  let transcript = ''
-  let question = ''
-  let replyPages: string[][] = [[]]
-  let pageIdx = 0
-  let errorText = ''
-  let listening = false
-  let finalizing = false // MAI (or Paxa) is re-reading the whole clip
+  const convo = new Conversation()
+  let listening = false // the mic is open (convo.mode can already have moved on)
+
+  // Wrapped pages per reply text; a follow-up re-delivers a longer text, so key by text.
+  const pageCache = new Map<string, string[][]>()
+  function pagesOf(text: string): string[][] {
+    let pages = pageCache.get(text)
+    if (!pages) {
+      if (pageCache.size > 20) pageCache.clear()
+      pages = paginate(wrapText(ctx, text, SCREEN_W - 20))
+      pageCache.set(text, pages)
+    }
+    return pages
+  }
+  const pageCount = (r: Reply) => pagesOf(r.text).length
 
   // ---- glasses page
-  const startup = await bridge.createStartUpPageContainer(new CreateStartUpPageContainer(
-    settings.display === 'image' ? imagePage() : textPage(T.ready, T.tapToTalk),
-  ))
-  log(`startup page: ${startup}`)
+  // Try the layout with z-order first, then without it (older firmware). For each, create the startup
+  // page; if one already exists (app reopened or reloaded in the same session), replace it instead.
+  const layouts: Array<[string, () => ReturnType<typeof imagePage> | ReturnType<typeof textPage>]> =
+    settings.display === 'image'
+      ? [['image+z', () => imagePage(true)], ['image', () => imagePage(false)]]
+      : [['text', () => textPage('○ Ready', T.tapToTalk)]]
+  let pageOk = false
+  for (const [name, make] of layouts) {
+    const startup = await bridge.createStartUpPageContainer(new CreateStartUpPageContainer(make()))
+    log(`startup page (${name}): ${startup}`)
+    if (startup === StartUpPageCreateResult.success) { pageOk = true; break }
+    const rebuilt = await bridge.rebuildPageContainer(new RebuildPageContainer(make()))
+    log(`rebuild page (${name}): ${rebuilt}`)
+    if (rebuilt) { pageOk = true; break }
+  }
+  if (!pageOk) log('glasses page failed: try Display = Text, or check the glasses are connected')
 
   // ---- drawing: only the newest frame is sent, only tiles that changed
   let sentTiles: Array<Uint8Array | undefined> = []
@@ -180,20 +196,19 @@ async function main() {
   let drawAgain = false
 
   function model(): { header: string; body: string; lines?: string[]; footer: string } {
-    switch (phase) {
-      case 'listening':
-        return { header: T.listening, body: transcript || T.speakNow, footer: T.tapToSend }
-      case 'waiting':
-        return { header: finalizing ? T.finalizing : T.waiting, body: T.you + question, footer: T.hint }
-      case 'reply': {
-        const n = replyPages.length
-        const header = n > 1 ? `${T.answer} · ${T.page} ${pageIdx + 1}/${n}` : T.answer
-        return { header, body: '', lines: replyPages[pageIdx], footer: T.replyHint }
-      }
-      case 'error':
-        return { header: T.error, body: errorText, footer: T.hint }
-      default:
-        return { header: relay?.connected ? T.ready : T.offline, body: T.tapToTalk, footer: T.hint }
+    const shown = convo.shown
+    const pages = shown ? pagesOf(shown.text) : []
+    const status = {
+      header: convo.statusLine(Date.now(), { connected: relay?.connected ?? false, pages: Math.max(1, pages.length) }),
+      footer: convo.hint(pages.length),
+    }
+    switch (convo.mode) {
+      case 'listening': return { ...status, body: convo.transcript || T.speakNow }
+      case 'transcribing':
+      case 'waiting': return { ...status, body: T.you + convo.question }
+      case 'reply': return { ...status, body: '', lines: pages[Math.min(convo.page, pages.length - 1)] ?? [] }
+      case 'error': return { ...status, body: convo.errorText }
+      default: return { ...status, body: T.tapToTalk }
     }
   }
 
@@ -239,62 +254,54 @@ async function main() {
         sttInfo.ready(m.final_stt, m.live_stt)
         break
       case 'partial':
-        if (phase === 'listening') { transcript = m.text; draw() }
-        else if (phase === 'waiting') { question = m.text; draw() } // Grok's last words after release
+        convo.partial(m.text)
+        draw()
         break
       case 'sent':
         sttInfo.used(m.stt ?? 'grok')
-        question = m.text // final text (MAI's whole-clip pass, Paxa as 2nd choice)
-        finalizing = false
-        phase = 'waiting'
+        convo.sent(m.msg_id, m.text) // final text (MAI's whole-clip pass, Paxa as 2nd choice)
         log(`sent (${m.stt ?? 'grok'}): ${m.text}`)
         draw()
         break
-      case 'reply': {
-        const lines = wrapText(ctx, m.text, SCREEN_W - 20)
-        replyPages = paginate(lines)
-        pageIdx = 0
-        phase = 'reply'
-        log(`reply via ${m.via}`)
+      case 'reply':
+        convo.reply(m.msg_id, m.text) // stays off screen while you are recording
+        log(`reply ${m.msg_id} via ${m.via}${listening ? ' (kept: recording)' : ''}`)
         draw()
         break
-      }
       case 'status':
-        if (m.text === 'listening') break
-        if (m.text === 'finalizing') { finalizing = true; draw(); break }
-        if (phase !== 'listening') { errorText = m.text; phase = 'error'; draw() }
+        convo.status(m.text)
+        draw()
         break
       case 'error':
-        finalizing = false
-        errorText = m.message
-        phase = 'error'
         log(`relay error: ${m.message}`)
-        if (listening) void stopListening(false)
+        if (convo.error(m.message, Date.now()) && listening) void stopListening(false)
         draw()
         break
     }
   }
   if (settings.relayUrl && settings.token) {
-    relay = new RelayClient(settings.relayUrl, settings.token, onRelay, ok => { log(ok ? 'relay connected' : 'relay disconnected'); sttInfo.connection(ok); if (phase === 'idle') draw() })
+    relay = new RelayClient(settings.relayUrl, settings.token, onRelay, ok => { log(ok ? 'relay connected' : 'relay disconnected'); sttInfo.connection(ok); draw() })
     relay.connect()
   } else {
-    errorText = T.noRelay
-    phase = 'error'
+    convo.fail(T.noRelay)
   }
+
+  // Tick the timers on the status line ("● REC 0:07", "▷ Bot thinking 6s"). Only changed tiles are sent.
+  setInterval(() => {
+    if (listening || convo.awaiting || convo.mode === 'transcribing' || convo.mode === 'waiting') draw()
+  }, 1000)
 
   // ---- mic
   async function startListening() {
     if (listening) return
-    if (!relay?.connected) { errorText = T.offline; phase = 'error'; draw(); return }
-    transcript = ''
-    finalizing = false
-    phase = 'listening'
+    if (!relay?.connected) { convo.fail(T.offline); draw(); return }
+    convo.start(Date.now())
     listening = true
     draw()
     relay.sendJson({ type: 'start' })
     const source = settings.mic === 'phone' ? AudioInputSource.Phone : AudioInputSource.Glasses
     const ok = await bridge.audioControl(true, source)
-    if (!ok) { listening = false; errorText = 'เปิดไมค์ไม่ได้'; phase = 'error'; relay.sendJson({ type: 'cancel' }); draw() }
+    if (!ok) { listening = false; convo.fail(T.micFailed); relay.sendJson({ type: 'cancel' }); draw() }
   }
 
   let stopping = false
@@ -306,7 +313,8 @@ async function main() {
     listening = false
     stopping = false
     relay?.sendJson({ type: send ? 'stop' : 'cancel' })
-    if (send) { question = transcript; phase = 'waiting'; draw() }
+    convo.stop(send, Date.now())
+    draw()
   }
 
   // ---- input
@@ -327,13 +335,18 @@ async function main() {
         void stopListening()
         break
       case OsEventTypeList.SCROLL_BOTTOM_EVENT:
-        if (phase === 'reply' && pageIdx < replyPages.length - 1) { pageIdx++; draw() }
+        convo.scroll(1, pageCount)
+        draw()
         break
       case OsEventTypeList.SCROLL_TOP_EVENT:
-        if (phase === 'reply' && pageIdx > 0) { pageIdx--; draw() }
+        convo.scroll(-1, pageCount)
+        draw()
         break
       case OsEventTypeList.DOUBLE_CLICK_EVENT:
-        void stopListening(false).then(() => bridge.shutDownPageContainer(1))
+        // Double tap cancels or steps back, never exits: exit is "Close" in the system menu
+        // (tap then long press). The simulator has no exit prompt, so an exit there looked like a crash.
+        if (listening) void stopListening(false)
+        else { convo.back(); draw() }
         break
       case OsEventTypeList.FOREGROUND_ENTER_EVENT:
         sentTiles = [] // the glasses may have dropped our pixels while we were away

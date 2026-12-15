@@ -5,6 +5,7 @@
     "dev": "vite --host 0.0.0.0 --port 5173",
     "build": "tsc && vite build",
     "typecheck": "tsc",
+    "test": "node --experimental-strip-types --no-warnings --test 'tests/**/*.test.ts'",
     "pack": "npm run build && evenhub pack app.json dist -o grokbot-th.ehpk",
     "sim": "evenhub-simulator http://localhost:5173 --automation-port 9898"
   },
