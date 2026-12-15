@@ -3,14 +3,22 @@
 // Why: the glasses render text with one firmware font, and characters missing
 // from it are silently dropped. Thai is not listed as supported, so we draw Thai
 // ourselves with the phone's fonts (which shape vowels and tone marks correctly)
-// and send pixels. Image containers max out at 288 x 144, so the 576 x 288
-// screen is 4 tiles. The SDK takes raw 8-bit grey, one byte per pixel, and
+// and send pixels. The SDK takes raw 8-bit grey, one byte per pixel, and
 // converts it to the display's 4-bit greyscale.
+//
+// Only the Thai body is sent as pixels. The status line (header) and the gesture
+// hints (footer) are symbols + English, which the firmware font has, so they are
+// native text containers: updated instantly, with no image upload per timer tick.
+// The body band (576 x 228) is 4 image tiles of 288 x 114.
 
 export const SCREEN_W = 576
 export const SCREEN_H = 288
+export const HEADER_H = 32
+export const FOOTER_H = 28
+export const BODY_Y = HEADER_H
+export const BODY_H = SCREEN_H - HEADER_H - FOOTER_H
 export const TILE_W = 288
-export const TILE_H = 144
+export const TILE_H = BODY_H / 2
 
 // Google Sans is bundled (see index.html @font-face); the rest are fallbacks for glyphs it lacks.
 const THAI_FONTS = '"Google Sans", "Noto Sans Thai", "Sukhumvit Set", "Thonburi", "Leelawadee UI", "Tahoma", sans-serif'
@@ -25,9 +33,7 @@ export const BODY_PX = 26
 export const LINE_H = 38 // Thai needs room above and below for vowels and tone marks
 const HEADER_PX = 18
 const FOOTER_PX = 16
-const BODY_TOP = 34
-const FOOTER_TOP = SCREEN_H - 22
-export const LINES_PER_PAGE = Math.floor((FOOTER_TOP - BODY_TOP) / LINE_H)
+export const LINES_PER_PAGE = Math.floor(BODY_H / LINE_H)
 
 export interface ScreenModel {
   header: string
@@ -83,27 +89,29 @@ export function paginate(lines: string[], perPage = LINES_PER_PAGE): string[][] 
   return pages
 }
 
-/** Draw the whole 576 x 288 screen and return 8-bit grey pixels (one byte per pixel). */
+/**
+ * Draw the whole 576 x 288 screen and return 8-bit grey pixels (one byte per pixel).
+ * The header and footer are drawn only so the phone preview looks like the glasses; the glasses
+ * get them as text, and splitTiles sends the body band alone.
+ */
 export function renderGray(ctx: Ctx, model: ScreenModel): Uint8Array {
   ctx.fillStyle = '#000'
   ctx.fillRect(0, 0, SCREEN_W, SCREEN_H)
   ctx.textBaseline = 'alphabetic'
 
-  // Header (dimmer) and a thin rule under it.
   ctx.fillStyle = '#9a9a9a'
   ctx.font = `${HEADER_PX}px ${THAI_FONTS}`
   ctx.fillText(model.header, 8, 22)
-  ctx.fillRect(8, 29, SCREEN_W - 16, 1)
 
   ctx.fillStyle = '#fff'
   ctx.font = `${BODY_PX}px ${THAI_FONTS}`
   model.lines.slice(0, LINES_PER_PAGE).forEach((line, i) => {
-    ctx.fillText(line, 10, BODY_TOP + LINE_H * i + BODY_PX + 2)
+    ctx.fillText(line, 10, BODY_Y + LINE_H * i + BODY_PX + 2)
   })
 
-  ctx.fillStyle = '#7a7a7a'
+  ctx.fillStyle = '#9a9a9a'
   ctx.font = `${FOOTER_PX}px ${THAI_FONTS}`
-  ctx.fillText(model.footer, 8, SCREEN_H - 6)
+  ctx.fillText(model.footer, 8, SCREEN_H - 8)
 
   const rgba = ctx.getImageData(0, 0, SCREEN_W, SCREEN_H).data
   const gray = new Uint8Array(SCREEN_W * SCREEN_H)
@@ -114,11 +122,11 @@ export function renderGray(ctx: Ctx, model: ScreenModel): Uint8Array {
   return gray
 }
 
-/** Split the full screen into four 288 x 144 tiles: top-left, top-right, bottom-left, bottom-right. */
+/** Split the body band into four 288 x 114 tiles: top-left, top-right, bottom-left, bottom-right. */
 export function splitTiles(gray: Uint8Array): Tile[] {
   if (gray.length !== SCREEN_W * SCREEN_H) throw new Error('bad screen buffer size')
   const tiles: Tile[] = []
-  for (let y = 0; y < SCREEN_H; y += TILE_H) {
+  for (let y = BODY_Y; y < BODY_Y + BODY_H; y += TILE_H) {
     for (let x = 0; x < SCREEN_W; x += TILE_W) {
       const pixels = new Uint8Array(TILE_W * TILE_H)
       for (let row = 0; row < TILE_H; row++) {
