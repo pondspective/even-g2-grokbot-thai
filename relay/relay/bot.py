@@ -49,12 +49,13 @@ async def send_to_grokbot(s: Settings, client: httpx.AsyncClient, msg_id: str, t
     log.info("Grok Bot run started for %s", msg_id)
 
 
-async def ask_xai(s: Settings, client: httpx.AsyncClient, text: str) -> str:
+async def ask_xai(s: Settings, client: httpx.AsyncClient, text: str, system: str = SYSTEM_PROMPT,
+                  max_tokens: int = 400) -> str:
     """Direct Grok model call (OpenAI-compatible). Fast, but has none of Grok Bot's memory or tools."""
     payload = {
         "model": s.xai_model,
-        "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": text}],
-        "max_tokens": 400,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}],
+        "max_tokens": max_tokens,
     }
     headers = {"Authorization": f"Bearer {s.xai_api_key}"}
     try:

@@ -47,6 +47,16 @@ const DEFAULTS: Settings = {
   mic: 'glasses',
 }
 const CFG_KEY = 'g2grok.settings'
+// The Dashboard widget (public/widget/manifest.json) reads the relay token from this key as a plain string.
+const WIDGET_TOKEN_KEY = 'g2grok.widgetToken'
+
+/** Keep the widget's copy of the token in step with the settings. Returns false if the bridge refused. */
+async function syncWidgetToken(bridge: EvenAppBridge, token: string): Promise<boolean> {
+  try {
+    if ((await bridge.getLocalStorage(WIDGET_TOKEN_KEY)) === token) return true
+    return await bridge.setLocalStorage(WIDGET_TOKEN_KEY, token)
+  } catch { return false }
+}
 
 async function loadSettings(bridge: EvenAppBridge): Promise<Settings> {
   try {
@@ -166,6 +176,8 @@ async function main() {
   const bridge = await waitForEvenAppBridge()
   const settings = await loadSettings(bridge)
   bindSettingsForm(bridge, settings)
+  // Also covers a token that came from VITE_RELAY_TOKEN and was never saved through the form.
+  if (settings.token) void syncWidgetToken(bridge, settings.token).then(ok => { if (!ok) log('widget token not saved') })
   await fontsReady
 
   const canvas = document.createElement('canvas')
@@ -427,6 +439,7 @@ function bindSettingsForm(bridge: EvenAppBridge, s: Settings) {
       mic: field('mic').value as Settings['mic'],
     }
     await bridge.setLocalStorage(CFG_KEY, JSON.stringify(next))
+    if (!(await syncWidgetToken(bridge, next.token))) console.warn('[g2grok] could not save the widget token')
     location.reload()
   })
 }

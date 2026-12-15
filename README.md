@@ -109,6 +109,21 @@ Apps can't claim or remap system gestures (SDK 0.0.16). Open the app from the gl
 Even app. Even app 2.3.2 added a customisable long-press shortcut for G2 and R1. If your version
 lets you bind it to an Even Hub app, that's a one-gesture way in. I haven't confirmed this.
 
+**Dashboard widget** (needs Even app 2.5.0+). Add it from the Even app's Dashboard. Every 5 minutes the
+phone calls `GET /widget?token=…` on the deployed relay and shows three English lines:
+
+```
+Relay OK 14:05 · app on        ← time of the last successful refresh; stale time = relay unreachable
+Today: 4 chats, 3.2 min        ← "Since 09:12" when the relay restarted today (counts are in memory)
+14:02 Tomorrow there is a 60% chance of rain in Bangkok…   ← Grok's English summary of the last reply
+```
+
+English only: the firmware font drops Thai. The summary costs one short xAI call per new reply, made only
+when the widget asks. The relay URL is fixed in `app/public/widget/manifest.json` (change it there if you
+redeploy elsewhere). The app copies your token to the `g2grok.widgetToken` storage key on start and on
+**Save**, so open the app once after installing. Preview it with `evenhub qr` → Even Hub → profile →
+Developer hub → **Widget preview**. The simulator does not show widgets.
+
 ### 3. Connect Grok Bot (phase 2)
 These steps follow the Grok Bot docs (Routine triggers, MCP support). The exact buttons may differ.
 

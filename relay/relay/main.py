@@ -5,6 +5,7 @@ Endpoints
   WS   /ws?token=...          the glasses app (PCM in, Thai text out)
   POST /mcp                   MCP server (Bearer MCP_TOKEN) with tool `reply_to_glasses`
   POST /reply                 same as the tool, as plain JSON (Bearer MCP_TOKEN)
+  GET  /widget?token=...      Dashboard widget data: status, usage, English summary of the last reply
 
 WebSocket protocol with the app
   app -> relay   binary            PCM16 LE, 16 kHz, mono (straight from audioEvent.audioPcm)
@@ -34,7 +35,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel
 
-from . import azure_mai, bot, paxa
+from . import azure_mai, bot, paxa, widget
 from .grokchat import GrokChat
 from .mai_live import MaiLiveSession
 from .config import Settings
@@ -68,6 +69,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     hub = Hub()
     http = httpx.AsyncClient()
     chat = GrokChat(s, http) if s.bot_mode == "grokchat" else None
+    usage = widget.Usage()
+    summaries = widget.Summaries(
+        lambda text: bot.ask_xai(s, http, text, system=widget.SUMMARY_PROMPT, max_tokens=120)
+    )
 
     # ----- MCP server Grok Bot connects to ---------------------------------
     mcp = MCPServer(
@@ -129,6 +134,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         delivered = await hub.deliver(body.msg_id, body.text.strip()[:MAX_REPLY_CHARS], via="grokbot-http")
         return {"delivered": delivered}
+
+    @app.get("/widget")
+    async def widget_data(request: Request):
+        """Polled by the phone for the glasses Dashboard widget. Same secret as the WebSocket, as ?token=."""
+        if not _same(s.app_token, request.query_params.get("token", "")):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        reply_text = (hub.last_reply or {}).get("text") or None
+        summary = await summaries.get(reply_text) if reply_text else None
+        return widget.payload(now=time.time(), glasses_online=bool(hub._sessions), usage=usage,  # noqa: SLF001
+                              reply_text=reply_text, reply_at=hub.last_reply_at, summary=summary)
 
     recordings: list[dict] = []
 
@@ -270,6 +285,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     text, engine, engine_used = final_text, name, name
                     break
         final_error = "; ".join(errors.values())
+        if pcm:
+            usage.add_audio(len(pcm) / 32000)  # PCM16 mono 16 kHz
         msg_id = uuid.uuid4().hex[:12]
         if s.record_last > 0 and pcm:
             recordings.append({
@@ -285,6 +302,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                          else {"type": "status", "text": "ไม่ได้ยินเสียงพูด"})  # "Heard nothing"
             return
         await notify(sid, {"type": "sent", "msg_id": msg_id, "text": text, "stt": engine})
+        usage.add_chat()
         await route_to_bot(sid, msg_id, text)
 
     async def route_to_bot(sid: str, msg_id: str, text: str) -> None:

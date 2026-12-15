@@ -1,0 +1,42 @@
+{
+  "layout": "layout.json",
+  "config": {
+    "token": {
+      "type": "string",
+      "source": { "localStorage": "g2grok.widgetToken" },
+      "required": true
+    }
+  },
+  "interval": {
+    "seconds": 300
+  },
+  "data": {
+    "interval": 300,
+    "endpoint": "https://g2-grokbot-relay-594992376274.asia-southeast1.run.app/widget",
+    "request": {
+      "method": "GET",
+      "url": "https://g2-grokbot-relay-594992376274.asia-southeast1.run.app/widget",
+      "query": {
+        "token": { "from": "config.token" }
+      }
+    },
+    "responseMap": {
+      "status": "$.status",
+      "usage": "$.usage",
+      "reply": "$.reply"
+    }
+  },
+  "defaultData": {
+    "config": { "token": "preview" },
+    "response": {
+      "status": "Relay OK 14:05 · app on",
+      "usage": "Today: 4 chats, 3.2 min",
+      "reply": "14:02 Tomorrow there is a 60% chance of rain in Bangkok in the afternoon, so take an umbrella."
+    }
+  },
+  "bindings": {
+    "status": { "from": "data.status" },
+    "usage": { "from": "data.usage" },
+    "reply": { "from": "data.reply" }
+  }
+}

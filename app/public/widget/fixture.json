@@ -1,0 +1,8 @@
+{
+  "config": { "token": "preview" },
+  "response": {
+    "status": "Relay OK 14:05 · app on",
+    "usage": "Today: 4 chats, 3.2 min",
+    "reply": "14:02 Tomorrow there is a 60% chance of rain in Bangkok in the afternoon, so take an umbrella."
+  }
+}

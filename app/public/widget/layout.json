@@ -1,0 +1,20 @@
+{
+  "card": {
+    "containerTotalNum": 3,
+    "textObject": [
+      { "containerID": 1, "containerName": "status", "xPosition": 16, "yPosition": 16, "width": 320, "height": 28, "content": "Grok Bot TH" },
+      { "containerID": 2, "containerName": "usage", "xPosition": 16, "yPosition": 44, "width": 320, "height": 28, "content": "" },
+      { "containerID": 3, "containerName": "reply", "xPosition": 16, "yPosition": 84, "width": 320, "height": 196, "content": "" }
+    ],
+    "imageObject": []
+  },
+  "expanded": {
+    "containerTotalNum": 3,
+    "textObject": [
+      { "containerID": 1, "containerName": "status", "xPosition": 24, "yPosition": 16, "width": 528, "height": 28, "content": "Grok Bot TH" },
+      { "containerID": 2, "containerName": "usage", "xPosition": 24, "yPosition": 44, "width": 528, "height": 28, "content": "" },
+      { "containerID": 3, "containerName": "reply", "xPosition": 24, "yPosition": 84, "width": 528, "height": 196, "content": "" }
+    ],
+    "imageObject": []
+  }
+}
