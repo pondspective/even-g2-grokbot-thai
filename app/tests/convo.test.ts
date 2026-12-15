@@ -226,22 +226,34 @@ test('back from a reply or an error goes to Ready', () => {
   const c = new Conversation()
   asked(c)
   c.reply('q1', 'a')
-  c.back()
+  assert.equal(c.back(), false)
   assert.equal(c.mode, 'idle')
   c.fail('oops')
-  c.back()
+  assert.equal(c.back(), false)
   assert.equal(c.mode, 'idle')
 })
 
-test('hints name the gestures that work in each state, and never offer exit', () => {
+// Even Hub submission rule: a double tap on the app's main screen must exit.
+test('back on the main screen (Ready) says to exit; anywhere else it steps back', () => {
   const c = new Conversation()
-  assert.equal(c.hint(1), 'tap: talk')
+  assert.equal(c.back(), true)
+  assert.equal(c.mode, 'idle')
+  asked(c)
+  assert.equal(c.back(), false) // waiting -> Ready
+  assert.equal(c.back(), true) // Ready -> exit
+})
+
+// A double tap bound to a system shortcut (e.g. Even AI) never reaches the app, so every
+// cancel/stop/back hint also names the menu item that does the same thing (issue #1).
+test('hints name the gestures that work in each state; Ready offers exit', () => {
+  const c = new Conversation()
+  assert.equal(c.hint(1), 'tap: talk · double tap: exit')
   c.start(0)
-  assert.equal(c.hint(1), 'tap: send · double tap: cancel')
+  assert.equal(c.hint(1), 'tap: send · double tap/menu: cancel')
   c.stop(true, 1000)
-  assert.equal(c.hint(1), 'tap: ask again · double tap: stop')
+  assert.equal(c.hint(1), 'tap: ask again · double tap/menu: stop')
   c.sent('q1', 'x')
   c.reply('q1', 'a')
-  assert.equal(c.hint(1), 'tap: talk · double tap: back')
-  assert.equal(c.hint(2), 'swipe: read · tap: talk · double tap: back')
+  assert.equal(c.hint(1), 'tap: talk · double tap/menu: back')
+  assert.equal(c.hint(2), 'swipe: read · tap: talk · double tap/menu: back')
 })
