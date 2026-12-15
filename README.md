@@ -98,7 +98,16 @@ npm run dev             # then: npx evenhub qr  → scan with the Even app to si
 npm run pack            # makes grokbot-th.ehpk for `evenhub create` / `evenhub upload`
 ```
 On the glasses: **tap** to start talking, **tap** again to send (or **press and hold**, talk, release).
-**Swipe** to page through long answers. **Double tap** to exit.
+**Swipe** to page through long answers. **Double tap** cancels a recording, stops waiting, or goes back.
+On the main screen (Ready), double tap **exits**, and the glasses ask you to confirm first (Even Hub requires this).
+**Cancel / back** in the system menu (**tap, then long press**) cancels or goes back too, but never exits.
+**Close** in that menu always exits.
+
+**If double tap opens Even AI instead:** a double-tap shortcut set in the Even app takes the gesture
+before this app sees it, even while the app is open. Use **Cancel / back** from the menu instead.
+Apps can't claim or remap system gestures (SDK 0.0.16). Open the app from the glasses menu or the
+Even app. Even app 2.3.2 added a customisable long-press shortcut for G2 and R1. If your version
+lets you bind it to an Even Hub app, that's a one-gesture way in. I haven't confirmed this.
 
 ### 3. Connect Grok Bot (phase 2)
 These steps follow the Grok Bot docs (Routine triggers, MCP support). The exact buttons may differ.

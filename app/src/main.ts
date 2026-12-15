@@ -3,7 +3,9 @@
 // Tap (or press and hold) on the glasses: listen. Tap again (or let go): send.
 // The relay transcribes Thai with Grok STT, gives it to your Grok Bot, and the
 // Bot's answer comes back here. Swipe to page through it (and back to earlier
-// replies). Double tap cancels or goes back; exit is "Close" in the system menu.
+// replies). Double tap cancels or goes back, and on the main screen exits (the glasses ask first).
+// "Cancel / back" in the system menu (tap then long press) cancels or goes back too, for when a
+// system shortcut owns double tap. "Close" in that menu always exits.
 // What is on screen, and when a reply may take over, lives in convo.ts.
 
 import {
@@ -14,6 +16,8 @@ import {
   ImageContainerProperty,
   ImageRawDataUpdate,
   ImageRawDataUpdateResult,
+  MenuContainerProperty,
+  MenuItemProperty,
   OsEventTypeList,
   RebuildPageContainer,
   StartUpPageCreateResult,
@@ -68,6 +72,16 @@ const HEADER_ID = 2
 const BODY_ID = 3
 const TILE_BASE_ID = 10
 
+// Our item in the glasses' contextual menu (tap then long press). A double tap can be bound to a
+// system shortcut such as Even AI, and then it never reaches us, so the menu gets the same action.
+// The OS draws the label in its own font, which drops Thai: keep it English, at most 32 bytes.
+const MENU_BACK_ID = 1
+// A recording younger than this when the menu opens came from the menu gesture itself (guess, not measured).
+const MENU_GESTURE_MS = 1500
+const appMenu = () => new MenuContainerProperty({
+  menuItems: [new MenuItemProperty({ itemName: 'Cancel / back', itemID: MENU_BACK_ID })],
+})
+
 // withZ = false leaves out zOrderIndex, for glasses firmware that predates it.
 function imagePage(withZ = true) {
   const z = (n: number) => (withZ ? { zOrderIndex: n } : {})
@@ -85,6 +99,7 @@ function imagePage(withZ = true) {
       borderWidth: 0, paddingLength: 0, content: ' ', isEventCapture: 1, ...z(0),
     })],
     imageObject: tiles,
+    menuObject: appMenu(),
   }
 }
 
@@ -101,6 +116,7 @@ function textPage(header: string, body: string) {
         width: SCREEN_W, height: SCREEN_H - 36, paddingLength: 8, content: body, isEventCapture: 1,
       }),
     ],
+    menuObject: appMenu(),
   }
 }
 
@@ -160,6 +176,7 @@ async function main() {
 
   const convo = new Conversation()
   let listening = false // the mic is open (convo.mode can already have moved on)
+  let listenStartedAt = 0
 
   // Wrapped pages per reply text; a follow-up re-delivers a longer text, so key by text.
   const pageCache = new Map<string, string[][]>()
@@ -297,7 +314,8 @@ async function main() {
   async function startListening() {
     if (listening) return
     if (!relay?.connected) { convo.fail(T.offline); draw(); return }
-    convo.start(Date.now())
+    listenStartedAt = Date.now()
+    convo.start(listenStartedAt)
     listening = true
     draw()
     relay.sendJson({ type: 'start' })
@@ -319,10 +337,27 @@ async function main() {
     draw()
   }
 
+  // Double tap and the menu's "Cancel / back": cancel the recording, or step back. On the main
+  // screen (Ready), a double tap exits, as Even Hub requires; exitMode 1 lets the glasses ask first.
+  // The menu item never exits: the system menu already has "Close" right below it.
+  function cancelOrBack(from: 'doubleTap' | 'menu') {
+    if (listening) { void stopListening(false); return }
+    if (convo.back() && from === 'doubleTap') {
+      void bridge.shutDownPageContainer(1).then(ok => log(`exit prompt: ${ok}`))
+      return
+    }
+    draw()
+  }
+
   // ---- input
   bridge.onEvenHubEvent(event => {
     if (event.audioEvent) {
       if (listening) relay?.sendAudio(event.audioEvent.audioPcm)
+      return
+    }
+    // Opening the menu: FOREGROUND_ENTER -> menuItemClickEvent (if an item is picked) -> FOREGROUND_EXIT.
+    if (event.menuItemClickEvent) {
+      if (event.menuItemClickEvent.itemID === MENU_BACK_ID) cancelOrBack('menu')
       return
     }
     const type = inputType(event)
@@ -345,12 +380,12 @@ async function main() {
         draw()
         break
       case OsEventTypeList.DOUBLE_CLICK_EVENT:
-        // Double tap cancels or steps back, never exits: exit is "Close" in the system menu
-        // (tap then long press). The simulator has no exit prompt, so an exit there looked like a crash.
-        if (listening) void stopListening(false)
-        else { convo.back(); draw() }
+        cancelOrBack('doubleTap') // may never arrive: a system shortcut (e.g. Even AI) can own double tap
         break
       case OsEventTypeList.FOREGROUND_ENTER_EVENT:
+        // Also sent when the menu opens. If its "tap then long press" reached us as a tap or a press,
+        // we just opened the mic by mistake: drop that recording silently, so "Cancel / back" steps back.
+        if (listening && Date.now() - listenStartedAt < MENU_GESTURE_MS) void stopListening(false)
         sentTiles = [] // the glasses may have dropped our pixels while we were away
         draw()
         break

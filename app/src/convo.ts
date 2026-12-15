@@ -111,18 +111,22 @@ export class Conversation {
   }
 
   /**
-   * Double tap when not recording: step back, never exit (exit is the system menu's "Close").
+   * Double tap (or the menu's "Cancel / back") when not recording: step back.
    * Waiting/transcribing -> stop waiting, back to the reply you were reading or Ready.
    * Reply/error -> Ready.
+   * Ready -> returns true: this is the main screen, and the caller should exit (Even Hub rule:
+   * a double tap on the main screen exits). The menu item ignores that and never exits.
    */
-  back(): void {
+  back(): boolean {
+    if (this.mode === 'idle') return true
     if (this.mode === 'transcribing') this.dropNextSent = true
     if (this.mode === 'waiting' && this.awaiting) this.dropped.add(this.awaiting)
     if (this.mode === 'transcribing' || this.mode === 'waiting') {
       this.awaiting = undefined
-      if (this.before === 'reply' && this.replies[this.view]) return this.show(this.view, this.page)
+      if (this.before === 'reply' && this.replies[this.view]) { this.show(this.view, this.page); return false }
     }
     if (this.mode !== 'listening') this.mode = 'idle'
+    return false
   }
 
   /** A relay "status" message. "listening"/"finalizing" are progress; anything else ends the turn. */
@@ -188,12 +192,12 @@ export class Conversation {
 
   hint(pages: number): string {
     switch (this.mode) {
-      case 'listening': return 'tap: send · double tap: cancel'
+      case 'listening': return 'tap: send · double tap/menu: cancel'
       case 'transcribing':
-      case 'waiting': return 'tap: ask again · double tap: stop'
-      case 'reply': return pages > 1 || this.replies.length > 1 ? 'swipe: read · tap: talk · double tap: back' : 'tap: talk · double tap: back'
-      case 'error': return 'tap: talk · double tap: back'
-      default: return 'tap: talk'
+      case 'waiting': return 'tap: ask again · double tap/menu: stop'
+      case 'reply': return pages > 1 || this.replies.length > 1 ? 'swipe: read · tap: talk · double tap/menu: back' : 'tap: talk · double tap/menu: back'
+      case 'error': return 'tap: talk · double tap/menu: back'
+      default: return 'tap: talk · double tap: exit'
     }
   }
 
