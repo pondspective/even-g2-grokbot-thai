@@ -176,6 +176,8 @@ async function main() {
   const bridge = await waitForEvenAppBridge()
   const settings = await loadSettings(bridge)
   bindSettingsForm(bridge, settings)
+  // Nothing to connect to yet: show the settings menu instead of a bare page.
+  if (!settings.relayUrl || !settings.token) openSettings()
   // Also covers a token that came from VITE_RELAY_TOKEN and was never saved through the form.
   if (settings.token) void syncWidgetToken(bridge, settings.token).then(ok => { if (!ok) log('widget token not saved') })
   await fontsReady
@@ -441,6 +443,11 @@ function phoneLog(): (s: string) => void {
   }
 }
 
+function openSettings() {
+  const dlg = document.getElementById('settings-menu') as HTMLDialogElement | null
+  if (dlg && !dlg.open) dlg.showModal()
+}
+
 function bindSettingsForm(bridge: EvenAppBridge, s: Settings) {
   const form = document.getElementById('settings') as HTMLFormElement | null
   if (!form) return
@@ -449,6 +456,9 @@ function bindSettingsForm(bridge: EvenAppBridge, s: Settings) {
   field('token').value = s.token
   field('display').value = s.display
   field('mic').value = s.mic
+  const dlg = document.getElementById('settings-menu') as HTMLDialogElement | null
+  document.getElementById('open-settings')?.addEventListener('click', openSettings)
+  document.getElementById('close-settings')?.addEventListener('click', () => dlg?.close())
   form.addEventListener('submit', async ev => {
     ev.preventDefault()
     const next: Settings = {
