@@ -197,6 +197,8 @@ async function main() {
   const bridge = await waitForEvenAppBridge()
   const settings = await loadSettings(bridge)
   bindSettingsForm(bridge, settings)
+  // Nothing to connect to yet: show the settings menu instead of a bare page.
+  if (!settings.relayUrl || !settings.token) openSettings()
   // Also covers a token that came from VITE_RELAY_TOKEN and was never saved through the form.
   if (settings.token) void syncWidgetToken(bridge, settings.token).then(ok => { if (!ok) log('widget token not saved') })
   await fontsReady
@@ -279,10 +281,13 @@ async function main() {
 
   async function drawOnce() {
     const m = model()
+    const dark = convo.asleep // black emits no light on the G2: as good as display off
+    // The header and footer are text, not part of the image tiles, so dark blanks them as well.
+    if (dark) { m.header = ' '; m.footer = ' ' }
     // Status line first: it is text, so it lands at once, before any image tile.
     await setText(HEADER_ID, 'header', m.header)
     if (settings.display === 'text') {
-      await setText(BODY_ID, 'body', m.lines ? m.lines.join('\n') : m.body)
+      await setText(BODY_ID, 'body', dark ? ' ' : m.lines ? m.lines.join('\n') : m.body)
       return
     }
     await setText(FOOTER_ID, 'footer', m.footer)
@@ -290,7 +295,13 @@ async function main() {
     // While listening, keep the newest words in view.
     if (!m.lines && lines.length > LINES_PER_PAGE) lines = lines.slice(-LINES_PER_PAGE)
     const screen: ScreenModel = { header: m.header, lines, footer: m.footer }
-    const tiles = splitTiles(renderGray(ctx, screen))
+    let gray: Uint8Array
+    if (dark) {
+      ctx.fillStyle = '#000'
+      ctx.fillRect(0, 0, SCREEN_W, SCREEN_H) // the phone preview goes dark too
+      gray = new Uint8Array(SCREEN_W * SCREEN_H)
+    } else gray = renderGray(ctx, screen)
+    const tiles = splitTiles(gray)
     for (let i = 0; i < tiles.length; i++) {
       if (samePixels(sentTiles[i], tiles[i].pixels)) continue
       const res = await link(`tile ${i}`, LIMIT.image, () => bridge.updateImageRawData(new ImageRawDataUpdate({
@@ -331,6 +342,7 @@ async function main() {
         break
       case 'reply':
         convo.reply(m.msg_id, m.text) // stays off screen while you are recording
+        convo.wake(Date.now()) // lit, and 60 s from now before it goes dark
         log(`reply ${m.msg_id} via ${m.via}${listening ? ' (kept: recording)' : ''}`)
         draw()
         break
@@ -353,7 +365,10 @@ async function main() {
   }
 
   // Tick the timers on the status line ("● REC 0:07", "▷ Bot thinking 6s"). That is a text update; tiles stay put.
+  // A reply left alone for 60 s goes dark (convo.ts).
   setInterval(() => {
+    if (convo.tick(Date.now())) { log('screen dark: tap or swipe to see the reply again'); draw(); return }
+    if (convo.asleep) return
     if (listening || convo.awaiting || convo.mode === 'transcribing' || convo.mode === 'waiting') draw()
   }, 1000)
 
@@ -418,6 +433,13 @@ async function main() {
       return
     }
     const type = inputType(event)
+    // Every touch restarts the 60 s. While the screen is dark, a tap, swipe or double tap only brings
+    // the reply back. Press and hold is deliberate, so it wakes and starts talking. Opening the menu wakes too.
+    const touch = type === OsEventTypeList.CLICK_EVENT || type === OsEventTypeList.DOUBLE_CLICK_EVENT
+      || type === OsEventTypeList.SCROLL_TOP_EVENT || type === OsEventTypeList.SCROLL_BOTTOM_EVENT
+    if (touch || type === OsEventTypeList.LONG_PRESS_EVENT || type === OsEventTypeList.FOREGROUND_ENTER_EVENT) {
+      if (convo.wake(Date.now()) && touch) { log('screen lit'); draw(); return }
+    }
     switch (type) {
       case OsEventTypeList.CLICK_EVENT:
         void (listening ? stopListening() : startListening())
@@ -468,6 +490,11 @@ function phoneLog(): (s: string) => void {
   }
 }
 
+function openSettings() {
+  const dlg = document.getElementById('settings-menu') as HTMLDialogElement | null
+  if (dlg && !dlg.open) dlg.showModal()
+}
+
 function bindSettingsForm(bridge: EvenAppBridge, s: Settings) {
   const form = document.getElementById('settings') as HTMLFormElement | null
   if (!form) return
@@ -476,6 +503,9 @@ function bindSettingsForm(bridge: EvenAppBridge, s: Settings) {
   field('token').value = s.token
   field('display').value = s.display
   field('mic').value = s.mic
+  const dlg = document.getElementById('settings-menu') as HTMLDialogElement | null
+  document.getElementById('open-settings')?.addEventListener('click', openSettings)
+  document.getElementById('close-settings')?.addEventListener('click', () => dlg?.close())
   form.addEventListener('submit', async ev => {
     ev.preventDefault()
     const next: Settings = {

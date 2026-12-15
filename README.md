@@ -105,6 +105,13 @@ On the main screen (Ready), double tap **exits**, and the glasses ask you to con
 **Cancel / back** in the system menu (**tap, then long press**) cancels or goes back too, but never exits.
 **Close** in that menu always exits.
 
+**Screen sleep:** a reply stays on screen for 60 s after it arrives or after your last touch, then the
+screen goes dark. The app draws an all-black frame, and black emits no light on the G2. The SDK has no real
+display-off call. **Tap, swipe or double tap** to bring the same reply and page back; that touch does
+nothing else, so it won't start a recording. **Press and hold** wakes it and starts talking. A new reply or
+a Bot follow-up lights the screen by itself. Only the reply screen sleeps: Ready, recording and waiting
+stay lit. Change `SLEEP_AFTER_MS` in `app/src/convo.ts` to tune the time.
+
 **If double tap opens Even AI instead:** a double-tap shortcut set in the Even app takes the gesture
 before this app sees it, even while the app is open. Use **Cancel / back** from the menu instead.
 Apps can't claim or remap system gestures (SDK 0.0.16). Open the app from the glasses menu or the
