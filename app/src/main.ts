@@ -26,11 +26,15 @@ import {
   waitForEvenAppBridge,
 } from '@evenrealities/even_hub_sdk'
 import {
-  LINES_PER_PAGE, SCREEN_H, SCREEN_W, TILE_H, TILE_W, type ScreenModel,
+  BODY_Y, FOOTER_H, HEADER_H, LINES_PER_PAGE, SCREEN_H, SCREEN_W, TILE_H, TILE_W, type ScreenModel,
   loadFonts, paginate, renderGray, samePixels, splitTiles, wrapText,
 } from './render'
 import { RelayClient, type RelayMessage } from './relay'
 import { Conversation, type Reply } from './convo'
+import { LIMIT, createLink } from './link'
+
+// Every bridge call (drawing, mic, storage, page, exit) goes through this: one at a time, time-limited.
+const link = createLink()
 
 // ---------------------------------------------------------------- settings
 type DisplayMode = 'image' | 'text'
@@ -53,14 +57,14 @@ const WIDGET_TOKEN_KEY = 'g2grok.widgetToken'
 /** Keep the widget's copy of the token in step with the settings. Returns false if the bridge refused. */
 async function syncWidgetToken(bridge: EvenAppBridge, token: string): Promise<boolean> {
   try {
-    if ((await bridge.getLocalStorage(WIDGET_TOKEN_KEY)) === token) return true
-    return await bridge.setLocalStorage(WIDGET_TOKEN_KEY, token)
+    if ((await link('read widget token', LIMIT.storage, () => bridge.getLocalStorage(WIDGET_TOKEN_KEY))) === token) return true
+    return await link('save widget token', LIMIT.storage, () => bridge.setLocalStorage(WIDGET_TOKEN_KEY, token))
   } catch { return false }
 }
 
 async function loadSettings(bridge: EvenAppBridge): Promise<Settings> {
   try {
-    const raw = await bridge.getLocalStorage(CFG_KEY)
+    const raw = await link('read settings', LIMIT.storage, () => bridge.getLocalStorage(CFG_KEY))
     return raw ? { ...DEFAULTS, ...JSON.parse(raw) } : DEFAULTS
   } catch { return DEFAULTS }
 }
@@ -80,7 +84,9 @@ const T = {
 const CAPTURE_ID = 1
 const HEADER_ID = 2
 const BODY_ID = 3
+const FOOTER_ID = 4
 const TILE_BASE_ID = 10
+const TEXT_X = 8 // left edge of the header and footer text
 
 // Our item in the glasses' contextual menu (tap then long press). A double tap can be bound to a
 // system shortcut such as Even AI, and then it never reaches us, so the menu gets the same action.
@@ -92,22 +98,37 @@ const appMenu = () => new MenuContainerProperty({
   menuItems: [new MenuItemProperty({ itemName: 'Cancel / back', itemID: MENU_BACK_ID })],
 })
 
+// Image mode: native text for the status line and hints, image tiles for the Thai body.
 // withZ = false leaves out zOrderIndex, for glasses firmware that predates it.
 function imagePage(withZ = true) {
   const z = (n: number) => (withZ ? { zOrderIndex: n } : {})
   const tiles = [0, 1, 2, 3].map(i => new ImageContainerProperty({
     containerID: TILE_BASE_ID + i, containerName: `tile-${i}`,
-    xPosition: (i % 2) * TILE_W, yPosition: Math.floor(i / 2) * TILE_H,
-    width: TILE_W, height: TILE_H, ...z(i + 1),
+    xPosition: (i % 2) * TILE_W, yPosition: BODY_Y + Math.floor(i / 2) * TILE_H,
+    width: TILE_W, height: TILE_H, ...z(4 + i),
   }))
   return {
-    containerTotalNum: 5,
-    // An invisible full-screen text container receives taps and swipes behind the images.
-    textObject: [new TextContainerProperty({
-      containerID: CAPTURE_ID, containerName: 'capture',
-      xPosition: 0, yPosition: 0, width: SCREEN_W, height: SCREEN_H,
-      borderWidth: 0, paddingLength: 0, content: ' ', isEventCapture: 1, ...z(0),
-    })],
+    containerTotalNum: 7,
+    textObject: [
+      // An invisible full-screen text container receives taps and swipes behind everything else.
+      new TextContainerProperty({
+        containerID: CAPTURE_ID, containerName: 'capture',
+        xPosition: 0, yPosition: 0, width: SCREEN_W, height: SCREEN_H,
+        borderWidth: 0, paddingLength: 0, content: ' ', isEventCapture: 1, ...z(1),
+      }),
+      // No padding: any padding leaves less than one firmware-font line, and the glasses draw a
+      // scrollbar. The indent comes from xPosition instead, in line with the body text.
+      new TextContainerProperty({
+        containerID: HEADER_ID, containerName: 'header',
+        xPosition: TEXT_X, yPosition: 0, width: SCREEN_W - TEXT_X, height: HEADER_H,
+        borderWidth: 0, paddingLength: 0, content: ' ', textColor: 2, ...z(2),
+      }),
+      new TextContainerProperty({
+        containerID: FOOTER_ID, containerName: 'footer',
+        xPosition: TEXT_X, yPosition: SCREEN_H - FOOTER_H, width: SCREEN_W - TEXT_X, height: FOOTER_H,
+        borderWidth: 0, paddingLength: 0, content: ' ', textColor: 2, ...z(3),
+      }),
+    ],
     imageObject: tiles,
     menuObject: appMenu(),
   }
@@ -212,18 +233,31 @@ async function main() {
       : [['text', () => textPage('○ Ready', T.tapToTalk)]]
   let pageOk = false
   for (const [name, make] of layouts) {
-    const startup = await bridge.createStartUpPageContainer(new CreateStartUpPageContainer(make()))
+    const startup = await link('startup page', LIMIT.page, () => bridge.createStartUpPageContainer(new CreateStartUpPageContainer(make())))
+      .catch(e => { log(`${e}`); return undefined })
     log(`startup page (${name}): ${startup}`)
     if (startup === StartUpPageCreateResult.success) { pageOk = true; break }
-    const rebuilt = await bridge.rebuildPageContainer(new RebuildPageContainer(make()))
+    const rebuilt = await link('rebuild page', LIMIT.page, () => bridge.rebuildPageContainer(new RebuildPageContainer(make())))
+      .catch(e => { log(`${e}`); return false })
     log(`rebuild page (${name}): ${rebuilt}`)
     if (rebuilt) { pageOk = true; break }
   }
   if (!pageOk) log('glasses page failed: try Display = Text, or check the glasses are connected')
 
-  // ---- drawing: only the newest frame is sent, only tiles that changed
+  // ---- drawing: only the newest frame is sent, only text and tiles that changed
   let sentTiles: Array<Uint8Array | undefined> = []
+  let sentText = new Map<number, string>()
   let drawing: Promise<void> | undefined
+
+  /** Flicker-free text update, skipped when the glasses already show it. A failure is retried next draw. */
+  async function setText(id: number, name: string, content: string) {
+    if (sentText.get(id) === content) return
+    const ok = await link(`text ${name}`, LIMIT.text, () =>
+      bridge.textContainerUpgrade(new TextContainerUpgrade({ containerID: id, containerName: name, content })))
+      .catch(e => { log(`${e}`); return false })
+    if (ok) sentText.set(id, content)
+    else { log(`text ${name} failed`); sentText.delete(id) }
+  }
   let drawAgain = false
 
   function model(): { header: string; body: string; lines?: string[]; footer: string } {
@@ -245,12 +279,13 @@ async function main() {
 
   async function drawOnce() {
     const m = model()
+    // Status line first: it is text, so it lands at once, before any image tile.
+    await setText(HEADER_ID, 'header', m.header)
     if (settings.display === 'text') {
-      const body = m.lines ? m.lines.join('\n') : m.body
-      await bridge.textContainerUpgrade(new TextContainerUpgrade({ containerID: HEADER_ID, containerName: 'header', content: m.header }))
-      await bridge.textContainerUpgrade(new TextContainerUpgrade({ containerID: BODY_ID, containerName: 'body', content: body }))
+      await setText(BODY_ID, 'body', m.lines ? m.lines.join('\n') : m.body)
       return
     }
+    await setText(FOOTER_ID, 'footer', m.footer)
     let lines = m.lines ?? wrapText(ctx, m.body, SCREEN_W - 20)
     // While listening, keep the newest words in view.
     if (!m.lines && lines.length > LINES_PER_PAGE) lines = lines.slice(-LINES_PER_PAGE)
@@ -258,9 +293,9 @@ async function main() {
     const tiles = splitTiles(renderGray(ctx, screen))
     for (let i = 0; i < tiles.length; i++) {
       if (samePixels(sentTiles[i], tiles[i].pixels)) continue
-      const res = await bridge.updateImageRawData(new ImageRawDataUpdate({
+      const res = await link(`tile ${i}`, LIMIT.image, () => bridge.updateImageRawData(new ImageRawDataUpdate({
         containerID: TILE_BASE_ID + i, containerName: `tile-${i}`, imageData: tiles[i].pixels,
-      }))
+      }))).catch(e => `${e}`)
       if (res !== ImageRawDataUpdateResult.success) { log(`tile ${i} failed: ${res}`); sentTiles[i] = undefined; continue }
       sentTiles[i] = tiles[i].pixels
     }
@@ -317,7 +352,7 @@ async function main() {
     convo.fail(T.noRelay)
   }
 
-  // Tick the timers on the status line ("● REC 0:07", "▷ Bot thinking 6s"). Only changed tiles are sent.
+  // Tick the timers on the status line ("● REC 0:07", "▷ Bot thinking 6s"). That is a text update; tiles stay put.
   setInterval(() => {
     if (listening || convo.awaiting || convo.mode === 'transcribing' || convo.mode === 'waiting') draw()
   }, 1000)
@@ -332,8 +367,16 @@ async function main() {
     draw()
     relay.sendJson({ type: 'start' })
     const source = settings.mic === 'phone' ? AudioInputSource.Phone : AudioInputSource.Glasses
-    const ok = await bridge.audioControl(true, source)
-    if (!ok) { listening = false; convo.fail(T.micFailed); relay.sendJson({ type: 'cancel' }); draw() }
+    const ok = await link('mic on', LIMIT.mic, () => bridge.audioControl(true, source))
+      .catch(e => { log(`${e}`); return false })
+    if (!ok) {
+      listening = false
+      // A timed-out "on" may still land later: make sure the mic ends up off.
+      void link('mic off', LIMIT.mic, () => bridge.audioControl(false)).catch(e => log(`${e}`))
+      convo.fail(T.micFailed)
+      relay.sendJson({ type: 'cancel' })
+      draw()
+    }
   }
 
   let stopping = false
@@ -341,7 +384,8 @@ async function main() {
     if (!listening || stopping) return
     stopping = true
     // Close the mic first and keep forwarding until it is closed, so the last syllable is not cut off.
-    await bridge.audioControl(false)
+    // If closing times out, carry on as if it closed: better than staying stuck on REC.
+    await link('mic off', LIMIT.mic, () => bridge.audioControl(false)).catch(e => log(`${e}`))
     listening = false
     stopping = false
     relay?.sendJson({ type: send ? 'stop' : 'cancel' })
@@ -355,7 +399,8 @@ async function main() {
   function cancelOrBack(from: 'doubleTap' | 'menu') {
     if (listening) { void stopListening(false); return }
     if (convo.back() && from === 'doubleTap') {
-      void bridge.shutDownPageContainer(1).then(ok => log(`exit prompt: ${ok}`))
+      void link('exit prompt', LIMIT.exit, () => bridge.shutDownPageContainer(1))
+        .then(ok => log(`exit prompt: ${ok}`), e => log(`${e}`))
       return
     }
     draw()
@@ -398,7 +443,8 @@ async function main() {
         // Also sent when the menu opens. If its "tap then long press" reached us as a tap or a press,
         // we just opened the mic by mistake: drop that recording silently, so "Cancel / back" steps back.
         if (listening && Date.now() - listenStartedAt < MENU_GESTURE_MS) void stopListening(false)
-        sentTiles = [] // the glasses may have dropped our pixels while we were away
+        sentTiles = [] // the glasses may have dropped our pixels and text while we were away
+        sentText = new Map()
         draw()
         break
       case OsEventTypeList.FOREGROUND_EXIT_EVENT:
@@ -438,7 +484,9 @@ function bindSettingsForm(bridge: EvenAppBridge, s: Settings) {
       display: field('display').value as DisplayMode,
       mic: field('mic').value as Settings['mic'],
     }
-    await bridge.setLocalStorage(CFG_KEY, JSON.stringify(next))
+    const saved = await link('save settings', LIMIT.storage, () => bridge.setLocalStorage(CFG_KEY, JSON.stringify(next)))
+      .catch(e => { console.warn('[g2grok]', `${e}`); return false })
+    if (!saved) console.warn('[g2grok] could not save the settings')
     if (!(await syncWidgetToken(bridge, next.token))) console.warn('[g2grok] could not save the widget token')
     location.reload()
   })

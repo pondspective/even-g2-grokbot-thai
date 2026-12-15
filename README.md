@@ -26,7 +26,8 @@ Grok Bot (with its memory and tools) answers, and the Thai answer shows up on th
 
 | Decision | Why | Trade-off |
 |---|---|---|
-| **Thai is drawn as images, not text** | The glasses' firmware font silently drops Thai. In the official simulator, "Grok Bot · พร้อม" renders as "Grok Bot ·". | Each full-screen change is about 800 ms on hardware (Even docs). Only tiles that changed are sent, so a growing transcript usually costs 1 or 2 tiles. |
+| **Thai is drawn as images, not text** | The glasses' firmware font silently drops Thai. In the official simulator, "Grok Bot · พร้อม" renders as "Grok Bot ·". | Each full-screen change is about 800 ms on hardware (Even docs). Only tiles that changed are sent, so a growing transcript usually costs 1 or 2 tiles. The status line and gesture hints are symbols + English, so they stay native text: the per-second timer is a text update, not an image upload. |
+| **One queue for all glasses calls, each with a time limit** | Even's guidance: overlapping render, mic and storage calls can drop the Bluetooth link, and one bad hop can hang a call for ~30 s. | A call that times out frees the queue, but the glasses may still finish it, so it can briefly overlap the next call. |
 | **Grok Bot via routine webhook + MCP callback** | Grok Bot has no chat API. A routine webhook *starts* a run but does not return the answer, so the Bot sends the answer back by calling our MCP tool. | You wait for a full Bot run (seconds to tens of seconds, **speculation: not measured yet**). The 200 runs/hour per routine limit is far above personal use. |
 | **Two passes: Grok STT live, MAI-Transcribe-2.5 final** (changed 2026-12-14, was Paxa STT Lite) | Push-to-talk means the whole clip exists when you let go, and every model on the Thai ASR leaderboard scores better on whole clips than streaming. On 2026-12-13, MAI-Transcribe-2 ranked 5th (index CER 14.68) and 2.5 ranked 6th (14.71), ahead of Paxa STT Lite (8th, 15.14). MAI is also about 4 to 5x cheaper ($0.10 promo, or the leaderboard's $0.1164, vs about $0.51 per audio hour). 2.5 is the default over 2 because the Thai gap is 0.03 (noise), 2.5 is 2x faster, and it takes 10,000 phrase-list words vs 200. | Microsoft calls $0.10 a promo until 2026-12-31, and the 2027 price is unpublished. MAI is in preview. It adds an Azure account and resource (pick **southeastasia**, next to Cloud Run Singapore). About 1 to 2 s extra after release (**speculation, not measured**). If MAI fails, Paxa STT Lite (preview) is tried when `PAXA_API_KEY` is set, then Grok's text. Paxa also stays a one-line switch (`FINAL_STT=paxa`). PoopeyASR was rejected: Paxa says it is built for clean close-mic all-Thai speech. The leaderboard's top 3 (meawnoi, OpenThai2.1, Chinda ASR Pro v2.7) are not wired in. I found no public API docs for meawnoi. |
 | **Grok STT for live text** | Same vendor and key as Grok. Thai (`th`) is supported. Streaming is $0.20 per audio hour. | Its Thai accuracy is not on the Thai ASR leaderboard. VISAI OpenSpeech or Paxa PoopeyASR can be swapped in later (see "Next steps"). |
@@ -45,7 +46,8 @@ relay/            Python 3.12+ FastAPI relay
   deploy/cloudrun.sh
 app/              Even Hub app (Vite + TypeScript, SDK 0.0.16)
   src/main.ts     state machine, input, mic, drawing
-  src/render.ts   Thai word wrap (Intl.Segmenter), canvas → 8-bit grey → 4 tiles
+  src/render.ts   Thai word wrap (Intl.Segmenter), canvas → 8-bit grey → 4 body tiles
+  src/link.ts     one-at-a-time queue with time limits for every glasses call
   src/relay.ts    WebSocket client with reconnect
   app.json        permissions: g2-microphone, phone-microphone, network whitelist
 ```
