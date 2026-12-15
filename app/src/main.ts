@@ -23,7 +23,7 @@ import {
 } from '@evenrealities/even_hub_sdk'
 import {
   LINES_PER_PAGE, SCREEN_H, SCREEN_W, TILE_H, TILE_W, type ScreenModel,
-  paginate, renderGray, samePixels, splitTiles, wrapText,
+  loadFonts, paginate, renderGray, samePixels, splitTiles, wrapText,
 } from './render'
 import { RelayClient, type RelayMessage } from './relay'
 import { Conversation, type Reply } from './convo'
@@ -146,9 +146,11 @@ function sttIndicator() {
 async function main() {
   const log = phoneLog()
   const sttInfo = sttIndicator()
+  const fontsReady = loadFonts() // in parallel with the bridge; needed before any canvas text
   const bridge = await waitForEvenAppBridge()
   const settings = await loadSettings(bridge)
   bindSettingsForm(bridge, settings)
+  await fontsReady
 
   const canvas = document.createElement('canvas')
   canvas.width = SCREEN_W

@@ -12,7 +12,15 @@ export const SCREEN_H = 288
 export const TILE_W = 288
 export const TILE_H = 144
 
-const THAI_FONTS = '"Noto Sans Thai", "Sukhumvit Set", "Thonburi", "Leelawadee UI", "Tahoma", sans-serif'
+// Google Sans is bundled (see index.html @font-face); the rest are fallbacks for glyphs it lacks.
+const THAI_FONTS = '"Google Sans", "Noto Sans Thai", "Sukhumvit Set", "Thonburi", "Leelawadee UI", "Tahoma", sans-serif'
+
+/** Canvas text never triggers a web-font download, so load Google Sans before the first draw. */
+export async function loadFonts(): Promise<void> {
+  if (typeof document === 'undefined' || !document.fonts) return
+  // The sample text covers the Thai and Latin subsets, so both files are fetched.
+  try { await document.fonts.load(`${BODY_PX}px "Google Sans"`, 'กa') } catch { /* system fonts */ }
+}
 export const BODY_PX = 26
 export const LINE_H = 38 // Thai needs room above and below for vowels and tone marks
 const HEADER_PX = 18
