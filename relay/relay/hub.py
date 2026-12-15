@@ -29,6 +29,7 @@ class Hub:
         self._order: list[str] = []  # most recent last
         self.pending: dict[str, Pending] = {}
         self.last_reply: dict | None = None
+        self.last_reply_at: float | None = None
 
     def add(self, session_id: str, send: Send) -> None:
         self._sessions[session_id] = send
@@ -52,6 +53,7 @@ class Hub:
             p.timeout_task.cancel()
         message = {"type": "reply", "msg_id": msg_id, "text": text, "via": via}
         self.last_reply = message
+        self.last_reply_at = time.time()
         targets = []
         if p and p.session_id in self._sessions:
             targets.append(p.session_id)
