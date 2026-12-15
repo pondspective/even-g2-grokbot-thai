@@ -19,8 +19,8 @@
       "name": "network",
       "desc": "Stream audio to your own relay server and receive Grok Bot replies.",
       "whitelist": [
-        "https://REPLACE-WITH-YOUR-RELAY-HOST",
-        "wss://REPLACE-WITH-YOUR-RELAY-HOST"
+        "https://g2-grokbot-relay-594992376274.asia-southeast1.run.app",
+        "wss://g2-grokbot-relay-594992376274.asia-southeast1.run.app"
       ]
     }
   ],
