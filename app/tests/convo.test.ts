@@ -1,7 +1,7 @@
 // Run: npm test   (Node's built-in runner; no extra dependencies)
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { Conversation, type Reply } from '../src/convo.ts'
+import { Conversation, MAX_REPLIES, replyBody, type Reply } from '../src/convo.ts'
 
 const onePage = () => 1
 
@@ -176,13 +176,13 @@ test('status line shows ready, offline, and reply position', () => {
   assert.equal(c.statusLine(0, { connected: true, pages: 2 }), '■ Reply · page 1/2')
 })
 
-test('keeps the newest ten replies and still shows one when the one being read is dropped', () => {
+test('keeps the newest replies and still shows one when the one being read is dropped', () => {
   const c = new Conversation()
   asked(c, 'q0')
   c.reply('q0', 'r0')
   c.scroll(-1, onePage) // reading the oldest reply
-  for (let i = 1; i <= 10; i++) c.reply(`old${i}`, `r${i}`)
-  assert.equal(c.replies.length, 10)
+  for (let i = 1; i <= MAX_REPLIES; i++) c.reply(`old${i}`, `r${i}`)
+  assert.equal(c.replies.length, MAX_REPLIES)
   assert.equal(c.mode, 'reply')
   assert.ok(c.shown)
 })
@@ -306,4 +306,47 @@ test('a follow-up or an error lights the screen again without a touch', () => {
   c.fail('relay down')
   assert.equal(c.asleep, false)
   assert.equal(c.mode, 'error')
+})
+
+// Issue #10: history survives leaving the app, and shows what you asked as well as the answer.
+test('restored history opens by swiping from Ready, newest first, and is not counted as new', () => {
+  const c = new Conversation()
+  c.restore([
+    { id: 'a', question: 'ถามหนึ่ง', text: 'ตอบหนึ่ง' },
+    { id: 'b', question: 'ถามสอง', text: 'ตอบสอง' },
+  ])
+  assert.equal(c.mode, 'idle')
+  assert.doesNotMatch(c.statusLine(0, { connected: true, pages: 1 }), /new/)
+  c.scroll(1, onePage)
+  assert.equal(c.shown?.id, 'b')
+  c.scroll(-1, onePage)
+  assert.equal(c.shown?.id, 'a')
+})
+
+test('a new reply after a restore is added to the restored history', () => {
+  const c = new Conversation()
+  c.restore([{ id: 'a', question: 'q', text: 'r' }])
+  asked(c, 'b', 'ใหม่')
+  c.reply('b', 'คำตอบใหม่')
+  assert.equal(c.replies.length, 2)
+  assert.equal(c.shown?.id, 'b')
+})
+
+test('restore keeps only the newest MAX_REPLIES', () => {
+  const c = new Conversation()
+  c.restore(Array.from({ length: MAX_REPLIES + 5 }, (_, i) => ({ id: `r${i}`, question: '', text: `t${i}` })))
+  assert.equal(c.replies.length, MAX_REPLIES)
+  assert.equal(c.replies[MAX_REPLIES - 1].id, `r${MAX_REPLIES + 4}`)
+})
+
+test('Ready says swipe opens history only when there is history', () => {
+  const c = new Conversation()
+  assert.equal(c.hint(1), 'tap: talk · double tap: exit')
+  c.restore([{ id: 'a', question: 'q', text: 'r' }])
+  assert.equal(c.hint(1), 'tap: talk · swipe: history · double tap: exit')
+})
+
+test('replyBody shows your question above the answer, and just the answer when there is none', () => {
+  assert.equal(replyBody({ id: 'a', question: 'ถาม', text: 'ตอบ' }), 'คุณ: ถาม\n\nตอบ')
+  assert.equal(replyBody({ id: 'a', question: '', text: 'ตอบ' }), 'ตอบ')
 })
