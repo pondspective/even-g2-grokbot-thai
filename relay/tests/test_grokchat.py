@@ -305,6 +305,7 @@ def _msg(seq: int, content: str) -> dict:
 def _followup_env(monkeypatch, quiet="0.2", max_s="5"):
     monkeypatch.setenv("GROKCHAT_FOLLOWUP_QUIET_S", quiet)
     monkeypatch.setenv("GROKCHAT_FOLLOWUP_MAX_S", max_s)
+    monkeypatch.setenv("GROKCHAT_LATE_MAX_S", "0")  # tests that want the late watch set it themselves
 
 
 @pytest.mark.asyncio
@@ -375,5 +376,43 @@ async def test_followup_poll_error_stops_quietly(monkeypatch):
         gen = gc.converse("x")
         assert await gen.__anext__() == "ack"
         state["after_first"] = True
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(gen.__anext__(), 3)
+
+
+@pytest.mark.asyncio
+async def test_converse_yields_reply_after_followup_window(monkeypatch):
+    """Issue #7: a reply sent after the quiet/max follow-up window (background task) must still arrive."""
+    _followup_env(monkeypatch, quiet="0.1", max_s="0.2")
+    monkeypatch.setenv("GROKCHAT_LATE_MAX_S", "5")
+    monkeypatch.setenv("GROKCHAT_LATE_POLL_S", "0.02")
+    entries: list = [{"seq": 5, "entryKind": "user-message"}]
+    state = {"sent": False}
+
+    def on_send(_body):
+        state["sent"] = True
+        entries.append(_msg(6, "ack"))
+
+    gc, client = _client(monkeypatch, _scripted(entries, on_send=on_send))
+    async with client:
+        gen = gc.converse("x")
+        assert await gen.__anext__() == "ack"
+        nxt = asyncio.create_task(gen.__anext__())  # like main.py: keep consuming while the Bot works
+        await asyncio.sleep(0.6)  # well past quiet/max windows
+        entries.append(_msg(7, "done saving"))
+        assert await asyncio.wait_for(nxt, 3) == "done saving"
+        await gen.aclose()
+
+
+@pytest.mark.asyncio
+async def test_late_watch_ends_after_late_max(monkeypatch):
+    _followup_env(monkeypatch, quiet="0.05", max_s="0.1")
+    monkeypatch.setenv("GROKCHAT_LATE_MAX_S", "0.3")
+    monkeypatch.setenv("GROKCHAT_LATE_POLL_S", "0.02")
+    entries: list = []
+    gc, client = _client(monkeypatch, _scripted(entries, on_send=lambda _b: entries.append(_msg(6, "ack"))))
+    async with client:
+        gen = gc.converse("x")
+        assert await gen.__anext__() == "ack"
         with pytest.raises(StopAsyncIteration):
             await asyncio.wait_for(gen.__anext__(), 3)

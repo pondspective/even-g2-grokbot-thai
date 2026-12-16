@@ -86,6 +86,9 @@ class Settings:
     # After the Bot's first reply, keep appending its follow-up messages (it often sends an ack first).
     grokchat_followup_quiet_s: float = field(default_factory=lambda: float(_env("GROKCHAT_FOLLOWUP_QUIET_S", "30")))
     grokchat_followup_max_s: float = field(default_factory=lambda: float(_env("GROKCHAT_FOLLOWUP_MAX_S", "60")))
+    # After that window, keep watching (slower) for a reply to a long background task. 0 = off.
+    grokchat_late_max_s: float = field(default_factory=lambda: float(_env("GROKCHAT_LATE_MAX_S", "1800")))
+    grokchat_late_poll_s: float = field(default_factory=lambda: _poll_s(_env("GROKCHAT_LATE_POLL_S", "5")))
 
     xai_chat_url: str = field(
         default_factory=lambda: _env("XAI_CHAT_URL", "https://api.x.ai/v1/chat/completions")
