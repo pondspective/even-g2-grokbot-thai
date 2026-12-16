@@ -100,6 +100,9 @@ const TEXT_X = 8 // left edge of the header and footer text
 const MENU_BACK_ID = 1
 // A recording younger than this when the menu opens came from the menu gesture itself (guess, not measured).
 const MENU_GESTURE_MS = 1500
+// With the wake word on, the mic stays open, so "mic off" no longer marks the end of a recording.
+// Keep forwarding this long after a stop so the last syllable still in transit is not cut off (guess, not measured).
+const MIC_TAIL_MS = 300
 const appMenu = () => new MenuContainerProperty({
   menuItems: [new MenuItemProperty({ itemName: 'Cancel / back', itemID: MENU_BACK_ID })],
 })
@@ -277,7 +280,7 @@ async function main() {
   function model(): { header: string; body: string; lines?: string[]; footer: string } {
     const shown = convo.shown
     const pages = shown ? pagesOf(shown.text) : []
-    const wake = handsFree ? WAKE_LABEL : undefined
+    const wake = handsFree && micHeld ? WAKE_LABEL : undefined
     const status = {
       header: convo.statusLine(Date.now(), { connected: relay?.connected ?? false, pages: Math.max(1, pages.length) }),
       footer: convo.hint(pages.length, wake),
@@ -420,6 +423,7 @@ async function main() {
     // If closing times out, carry on as if it closed: better than staying stuck on REC.
     // While the wake word holds the mic, it stays open and only the forwarding stops.
     if (!micHeld) await link('mic off', LIMIT.mic, () => bridge.audioControl(false)).catch(e => log(`${e}`))
+    else if (send) await new Promise(r => setTimeout(r, MIC_TAIL_MS)) // audio still on its way from the glasses
     listening = false
     stopping = false
     relay?.sendJson({ type: send ? 'stop' : 'cancel' })
@@ -458,7 +462,14 @@ async function main() {
       micHeld = true // set first, so a recording starting meanwhile doesn't open the mic a second time
       const ok = await link('mic on (wake word)', LIMIT.mic, () => bridge.audioControl(true, micSource))
         .catch(e => { log(`${e}`); return false })
-      if (!ok) { micHeld = false; log('wake word: mic did not open') }
+      if (!ok) {
+        micHeld = false
+        // A timed-out "on" may still land later: make sure the mic ends up off, as startListening does.
+        void link('mic off', LIMIT.mic, () => bridge.audioControl(false)).catch(e => log(`${e}`))
+        log('wake word: mic did not open')
+        wakeStatus('paused: the mic did not open (tries again when the app comes back on screen)')
+        draw()
+      } else wakeStatus(`listening for "${WAKE_LABEL}"`)
       return
     }
     if (!micHeld) return
@@ -495,7 +506,6 @@ async function main() {
           void holdMic(false)
           draw()
         },
-        now: () => Date.now(),
       })
       wakeStatus(`listening for "${WAKE_LABEL}"`)
       draw()

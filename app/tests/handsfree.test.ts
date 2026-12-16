@@ -8,7 +8,6 @@ const chunk80 = () => new Uint8Array(2560)
 
 function setup(over: Partial<HandsFreeDeps> = {}) {
   const log = { wake: 0, end: [] as boolean[], resetSpotter: 0, resetSpeech: 0, score: 0, speech: 0, errors: [] as unknown[] }
-  let clock = 0
   let score = 0
   let speech = 0
   const deps: HandsFreeDeps = {
@@ -19,7 +18,6 @@ function setup(over: Partial<HandsFreeDeps> = {}) {
     onWake() { log.wake++ },
     onEnd(send) { log.end.push(send) },
     onError(e) { log.errors.push(e) },
-    now: () => clock,
     ...over,
   }
   const hf = new HandsFree(deps)
@@ -27,9 +25,9 @@ function setup(over: Partial<HandsFreeDeps> = {}) {
     hf, log,
     setScore(v: number) { score = v },
     setSpeech(v: number) { speech = v },
-    /** Push `ms` of audio in 80 ms events, advancing the clock, and wait until processed. */
+    /** Push `ms` of audio in 80 ms events, and wait until processed. */
     async feed(ms: number, recording: boolean) {
-      for (let t = 0; t < ms; t += 80) { clock += 80; hf.audio(chunk80(), recording) }
+      for (let t = 0; t < ms; t += 80) hf.audio(chunk80(), recording)
       await hf.idle()
     },
   }
@@ -99,4 +97,20 @@ test('an inference error is reported once and stops spotting', async () => {
   await s.feed(800, false)
   assert.equal(s.log.errors.length, 1)
   assert.equal(calls, 1)
+})
+
+test('end of speech is timed by audio, not by the processing clock', async () => {
+  const s = setup()
+  s.hf.recordingStarted(true)
+  for (let i = 0; i < 100; i++) s.hf.audio(chunk80(), true) // 8 s of silence pushed at once: the phone's clock plays no part
+  await s.hf.idle()
+  assert.deepEqual(s.log.end, [false]) // nothing said within 6 s of audio: cancel
+})
+
+test('no spotting once a wake recording has started, even for audio queued before it', async () => {
+  const s = setup()
+  s.setScore(0.9)
+  s.hf.recordingStarted(true)
+  await s.feed(800, false)
+  assert.equal(s.log.wake, 0)
 })
