@@ -2,6 +2,10 @@
   "name": "g2-grokbot-thai",
   "version": "1.0.0",
   "scripts": {
+    "wake:assets": "node scripts/wake-assets.mjs",
+    "predev": "npm run wake:assets",
+    "prebuild": "npm run wake:assets",
+    "pretest": "npm run wake:assets",
     "dev": "vite --host 0.0.0.0 --port 5173",
     "build": "tsc && vite build",
     "typecheck": "tsc",
@@ -10,7 +14,8 @@
     "sim": "evenhub-simulator http://localhost:5173 --automation-port 9898"
   },
   "dependencies": {
-    "@evenrealities/even_hub_sdk": "^0.0.16"
+    "@evenrealities/even_hub_sdk": "^0.0.16",
+    "onnxruntime-web": "^1.31.1"
   },
   "devDependencies": {
     "@evenrealities/evenhub-cli": "^0.3.1",
