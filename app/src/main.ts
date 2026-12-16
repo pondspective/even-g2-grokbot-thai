@@ -43,12 +43,14 @@ interface Settings {
   token: string
   display: DisplayMode
   mic: 'glasses' | 'phone'
+  stt: '' | 'mai' | 'paxa' | 'gpt' | 'grok' // final-pass engine; '' = relay default
 }
 const DEFAULTS: Settings = {
   relayUrl: import.meta.env.VITE_RELAY_URL ?? '',
   token: import.meta.env.VITE_RELAY_TOKEN ?? '',
   display: (import.meta.env.VITE_DISPLAY_MODE as DisplayMode) ?? 'image',
   mic: 'glasses',
+  stt: '',
 }
 const CFG_KEY = 'g2grok.settings'
 // The Dashboard widget (public/widget/manifest.json) reads the relay token from this key as a plain string.
@@ -163,7 +165,8 @@ function inputType(e: EvenHubEvent): OsEventTypeList | undefined {
 const STT_NAMES: Record<string, string> = {
   mai: 'MAI-Transcribe-2.5',
   'mai-live': 'MAI-Transcribe-2-Streaming',
-  paxa: 'Paxa STT Lite (preview)',
+  paxa: 'Paxa Transcribe',
+  gpt: 'GPT-Transcribe',
   grok: 'Grok STT',
 }
 const sttName = (k?: string) => (k ? STT_NAMES[k] ?? k : '?')
@@ -171,7 +174,9 @@ const sttName = (k?: string) => (k ? STT_NAMES[k] ?? k : '?')
 function sttIndicator() {
   const el = document.getElementById('stt')
   let live: string | undefined // live engine while you talk
-  let configured: string | undefined // final pass the relay is set to use
+  let relayDefault: string | undefined // final pass the relay uses when the phone picks nothing
+  let pick = '' // the phone's choice, '' = relay default
+  let configured: string | undefined // final pass in effect
   let lastUsed: string | undefined // engine behind the most recent transcript
   let connected = false
   const render = () => {
@@ -183,7 +188,8 @@ function sttIndicator() {
     el.innerHTML = `STT สด: <b>${live === 'mai' ? STT_NAMES['mai-live'] : STT_NAMES.grok}</b> → ฉบับสุดท้าย: <b>${configured === 'grok' ? STT_NAMES.grok : sttName(configured)}</b>${used}`
   }
   return {
-    ready(final?: string, liveEngine?: string) { configured = final; live = liveEngine; connected = true; render() },
+    ready(final?: string, liveEngine?: string) { relayDefault = final; configured = pick || final; live = liveEngine; connected = true; render() },
+    pick(value: string) { pick = value; configured = value || relayDefault; render() },
     used(engine?: string) { lastUsed = engine; render() },
     connection(ok: boolean) { connected = ok; render() },
   }
@@ -197,6 +203,7 @@ async function main() {
   const bridge = await waitForEvenAppBridge()
   const settings = await loadSettings(bridge)
   bindSettingsForm(bridge, settings)
+  bindSttPicker(bridge, settings, sttInfo)
   // Nothing to connect to yet: show the settings menu instead of a bare page.
   if (!settings.relayUrl || !settings.token) openSettings()
   // Also covers a token that came from VITE_RELAY_TOKEN and was never saved through the form.
@@ -380,7 +387,7 @@ async function main() {
     convo.start(listenStartedAt)
     listening = true
     draw()
-    relay.sendJson({ type: 'start' })
+    relay.sendJson(settings.stt ? { type: 'start', final_stt: settings.stt } : { type: 'start' })
     const source = settings.mic === 'phone' ? AudioInputSource.Phone : AudioInputSource.Glasses
     const ok = await link('mic on', LIMIT.mic, () => bridge.audioControl(true, source))
       .catch(e => { log(`${e}`); return false })
@@ -495,6 +502,20 @@ function openSettings() {
   if (dlg && !dlg.open) dlg.showModal()
 }
 
+/** Home-page dropdown for the final-pass engine: applies to the next utterance, no restart. */
+function bindSttPicker(bridge: EvenAppBridge, s: Settings, info: ReturnType<typeof sttIndicator>) {
+  const sel = document.getElementById('stt-select') as HTMLSelectElement | null
+  if (!sel) return
+  sel.value = s.stt
+  info.pick(s.stt)
+  sel.addEventListener('change', async () => {
+    s.stt = sel.value as Settings['stt']
+    info.pick(s.stt)
+    const ok = await link('save settings', LIMIT.storage, () => bridge.setLocalStorage(CFG_KEY, JSON.stringify(s))).catch(() => false)
+    if (!ok) console.warn('[g2grok] could not save the engine choice')
+  })
+}
+
 function bindSettingsForm(bridge: EvenAppBridge, s: Settings) {
   const form = document.getElementById('settings') as HTMLFormElement | null
   if (!form) return
@@ -513,6 +534,7 @@ function bindSettingsForm(bridge: EvenAppBridge, s: Settings) {
       token: field('token').value.trim(),
       display: field('display').value as DisplayMode,
       mic: field('mic').value as Settings['mic'],
+      stt: s.stt, // picked on the home page, not in this dialog
     }
     const saved = await link('save settings', LIMIT.storage, () => bridge.setLocalStorage(CFG_KEY, JSON.stringify(next)))
       .catch(e => { console.warn('[g2grok]', `${e}`); return false })

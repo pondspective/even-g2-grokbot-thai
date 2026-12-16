@@ -79,7 +79,7 @@ def grok_batch(wav: bytes, lang: str) -> str:
 
 def paxa_batch(wav: bytes, lang: str, vocab: list[str]) -> str:
     import httpx
-    data: dict = {"model": "paxa-stt-lite-v1-preview", "language": lang}
+    data: dict = {"model": "paxa-transcribe-v1", "language": lang}
     if vocab:
         data["vocabulary"] = vocab[:50]
     r = httpx.post(

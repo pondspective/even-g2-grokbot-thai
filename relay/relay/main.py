@@ -35,7 +35,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel
 
-from . import azure_mai, bot, paxa, widget
+from . import azure_mai, bot, openai_stt, paxa, widget
 from .grokchat import GrokChat
 from .mai_live import MaiLiveSession
 from .config import Settings
@@ -187,15 +187,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await ws.send_text(json.dumps(msg, ensure_ascii=False))
 
         hub.add(sid, send)
-        await send({"type": "ready", "bot_mode": s.bot_mode, "final_stt": s.final_stt, "live_stt": s.live_stt})
+        await send({"type": "ready", "bot_mode": s.bot_mode, "final_stt": s.final_stt, "live_stt": s.live_stt,
+                         "engines": {n: s.keyed(n) for n in ("mai", "paxa", "gpt")}})
         stt: SttSession | MaiLiveSession | None = None
+        engine_pick: str | None = None  # final-pass engine chosen on the phone's settings page, per utterance
         utt_pcm: bytearray | None = None  # whole utterance, for the Paxa pass and recordings
 
         async def on_text(text: str) -> None:
             await send({"type": "partial", "text": text})
 
         async def finish_utterance() -> None:
-            nonlocal stt, utt_pcm
+            nonlocal stt, utt_pcm, engine_pick
             session, stt = stt, None
             pcm, utt_pcm = utt_pcm, None
             if session is None and not pcm:
@@ -209,7 +211,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if grok_text:
                 await send({"type": "partial", "text": grok_text})
             # The Paxa call takes a moment; run it outside the receive loop.
-            asyncio.create_task(finalize(sid, grok_text, grok_error, bytes(pcm or b"")))
+            asyncio.create_task(finalize(sid, grok_text, grok_error, bytes(pcm or b""), engine_pick))
 
         try:
             while True:
@@ -236,13 +238,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if stt is not None:
                         await stt.close()
                     utt_pcm = bytearray()
+                    pick = data.get("final_stt")
+                    engine_pick = pick if isinstance(pick, str) and pick in ("mai", "paxa", "gpt", "grok") else None
                     stt = MaiLiveSession(s, on_text) if s.live_stt == "mai" else SttSession(s, on_text)
                     try:
                         await stt.open()
                         await send({"type": "status", "text": "listening"})
                     except SttError as exc:
                         stt = None
-                        if s.final_stt == "grok":
+                        if s.final_chain_for(engine_pick) == []:
                             utt_pcm = None
                             await send({"type": "error", "message": str(exc)})
                         else:
@@ -264,20 +268,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await stt.close()
             hub.remove(sid)
 
-    async def finalize(sid: str, grok_text: str, grok_error: str, pcm: bytes) -> None:
+    async def finalize(sid: str, grok_text: str, grok_error: str, pcm: bytes, pick: str | None = None) -> None:
         """Pick the final transcript (MAI on the whole clip, then Paxa, else Grok) and hand it to the bot."""
         text, engine, final_text, final_error = grok_text, "grok", "", ""
         engine_used, errors = "", {}
-        if s.final_chain and len(pcm) >= MIN_UTTERANCE_BYTES:
+        chain = s.final_chain_for(pick)
+        if chain and len(pcm) >= MIN_UTTERANCE_BYTES:
             await notify(sid, {"type": "status", "text": "finalizing"})
             wav = paxa.pcm16_to_wav(pcm)
-            for name in s.final_chain:  # MAI-Transcribe-2.5 first, Paxa STT Lite (preview) second
+            for name in chain:  # the chosen engine first, then a keyed backup
                 try:
                     if name == "mai":
                         final_text = await azure_mai.transcribe(s, http, wav)
+                    elif name == "gpt":
+                        final_text = await openai_stt.transcribe(s, http, wav)
                     else:
                         final_text = await paxa.transcribe(s, http, wav)
-                except (paxa.PaxaError, azure_mai.MaiError) as exc:
+                except (paxa.PaxaError, azure_mai.MaiError, openai_stt.OpenAiSttError) as exc:
                     errors[name] = str(exc)
                     log.warning("%s; trying next engine / Grok text", exc)
                     continue
@@ -291,8 +298,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if s.record_last > 0 and pcm:
             recordings.append({
                 "msg_id": msg_id, "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "seconds": round(len(pcm) / 32000, 2),
-                "grok_stream": grok_text, "final_engine": engine_used or s.final_stt, "final": final_text,
-                (engine_used or s.final_stt): final_text,  # also under the engine's own name, for score_stt.py
+                "grok_stream": grok_text, "final_engine": engine_used or (pick or s.final_stt), "final": final_text,
+                (engine_used or (pick or s.final_stt)): final_text,  # also under the engine's own name, for score_stt.py
                 "errors": {"grok": grok_error, **errors},
                 "pcm": pcm,
             })

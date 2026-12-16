@@ -92,7 +92,7 @@ async def test_paxa_text_goes_to_bot_and_is_recorded():
         assert any(m == {"type": "status", "text": "finalizing"} for m in seen)
         assert chat_inputs == [sent["text"]], "the bot must get Paxa's text, not Grok's"
         call = paxa_calls[0]
-        assert call["model"] == "paxa-stt-lite-v1-preview" and call["language"] == "th"
+        assert call["model"] == "paxa-transcribe-v1" and call["language"] == "th"
         assert call["vocabulary"] == ["FrontRunnr", "Even G2"]
         assert call["frames"] == 16000, "the whole 1 s clip is sent"
 
@@ -129,6 +129,47 @@ async def test_paxa_failure_falls_back_to_grok_text():
         assert len(paxa_calls) == 1
         assert sent["stt"] == "grok" and sent["text"] == "สวัสดีครับ พรุ่งนี้ฝนตกไหม"
         assert seen[-1]["type"] == "reply" and chat_inputs == [sent["text"]]
+    finally:
+        relay.should_exit = fake.should_exit = True
+        stt_server.close()
+        await asyncio.sleep(0.2)
+
+
+@pytest.mark.asyncio
+async def test_phone_picks_gpt_transcribe_per_utterance():
+    relay_port, fake_port, stt_port = free_port(), free_port(), free_port()
+    gpt_calls: list[dict] = []
+    chat_inputs: list[str] = []
+    env(stt_port, fake_port, OPENAI_API_KEY="test-openai",
+        OPENAI_STT_URL=f"http://127.0.0.1:{fake_port}/v1/audio/transcriptions")
+    from relay.main import create_app
+
+    fake_app = make_fake(True, [], chat_inputs)
+
+    @fake_app.post("/v1/audio/transcriptions")
+    async def gpt(request: Request):
+        assert request.headers["authorization"] == "Bearer test-openai"
+        form = await request.form()
+        gpt_calls.append({"model": form["model"], "language": form["language"]})
+        return {"text": "จาก gpt"}
+
+    stt_server = await websockets.serve(fake_stt, "127.0.0.1", stt_port)
+    relay = await start_uvicorn(create_app(), relay_port)
+    fake = await start_uvicorn(fake_app, fake_port)
+    try:
+        async with websockets.connect(f"ws://127.0.0.1:{relay_port}/ws?token=test-app") as ws:
+            ready = json.loads(await ws.recv())
+            assert ready["engines"] == {"mai": False, "paxa": True, "gpt": True}
+            await ws.send(json.dumps({"type": "start", "final_stt": "gpt"}))
+            for i in range(0, len(SECOND), 3200):
+                await ws.send(SECOND[i:i + 3200])
+            await ws.send(json.dumps({"type": "stop"}))
+            while True:
+                m = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
+                if m["type"] == "sent":
+                    break
+        assert m["stt"] == "gpt" and m["text"] == "จาก gpt"
+        assert gpt_calls == [{"model": "gpt-transcribe", "language": "th"}]
     finally:
         relay.should_exit = fake.should_exit = True
         stt_server.close()
