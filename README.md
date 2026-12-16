@@ -173,7 +173,7 @@ An alternative to the routine webhook in step 3. The relay sends your glasses tr
 
 Measured latency (time to reply): 6.3 to 8.4 s, versus 38 to 68 s for the routine webhook (`BOT_MODE=grokbot`).
 
-If the Bot sends an acknowledgement first and the real answer afterwards, follow-up Bot messages arriving within the quiet window (`GROKCHAT_FOLLOWUP_QUIET_S`) are appended to the answer on the glasses.
+If the Bot sends an acknowledgement first and the real answer afterwards, follow-up Bot messages arriving within the quiet window (`GROKCHAT_FOLLOWUP_QUIET_S`) are appended to the answer on the glasses. A reply that arrives much later (the Bot finished a long background task) is still appended, for up to `GROKCHAT_LATE_MAX_S`, unless you ask a new question first.
 
 **Caveat:** this uses undocumented Cursor RPCs at `api2.cursor.sh`, the same calls the Grok Bot phone app makes. They may break without notice. When that happens, plain Grok answers instead (`FALLBACK_TO_XAI` defaults to `true` in this mode).
 
@@ -241,6 +241,8 @@ npm run dev && npm run sim          # Even Hub simulator; automation API on :989
 | `GROKCHAT_POLL_S` | `1` | seconds between checks for the Bot's reply |
 | `GROKCHAT_FOLLOWUP_QUIET_S` | `30` | after the first reply, stop watching for more Bot messages after this many quiet seconds (a tool-using answer can arrive 10+ s after the Bot's acknowledgement) |
 | `GROKCHAT_FOLLOWUP_MAX_S` | `60` | longest time to keep watching for follow-up messages after the first reply |
+| `GROKCHAT_LATE_MAX_S` | `1800` | after that window, keep watching (slower) this long for a reply to a long background task, and show it on the glasses; `0` turns it off |
+| `GROKCHAT_LATE_POLL_S` | `5` | poll interval during that late watch |
 | `REPLY_TIMEOUT_S` | `120` (`30` with grokchat) | how long to wait for the Bot |
 | `FALLBACK_TO_XAI` | `false` (`true` with grokchat) | ask plain Grok if the Bot is late or fails |
 | `STT_LANGUAGE` | `th` | Grok STT language code |
