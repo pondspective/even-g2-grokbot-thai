@@ -17,6 +17,11 @@ PROJECT="${PROJECT:?set PROJECT=your-gcp-project-id}"
 REGION="${REGION:-asia-southeast1}"
 SERVICE="${SERVICE:-g2-grokbot-relay}"
 BOT_MODE="${BOT_MODE:-xai}"
+# Engines picked on the phone's settings page need their keys on the relay: attach each key whose secret exists.
+case "$SECRETS" in *PAXA_API_KEY=*) ;; *)
+  gcloud secrets describe paxa-api-key --project "$PROJECT" >/dev/null 2>&1 && SECRETS="$SECRETS,PAXA_API_KEY=paxa-api-key:latest" ;;
+esac
+gcloud secrets describe openai-api-key --project "$PROJECT" >/dev/null 2>&1 && SECRETS="$SECRETS,OPENAI_API_KEY=openai-api-key:latest"
 if [ "$BOT_MODE" = "grokchat" ]; then
   DEFAULT_REPLY_TIMEOUT_S=30
   DEFAULT_FALLBACK_TO_XAI=true
@@ -44,7 +49,7 @@ if [ "$LIVE_STT" = "mai" ] && [ "$FINAL_STT" != "mai" ]; then
   EXTRA_ENV=",AZURE_SPEECH_ENDPOINT=$AZURE_SPEECH_ENDPOINT"
 fi
 if [ "$FINAL_STT" = "mai" ]; then
-  # Paxa STT Lite (preview) is the 2nd choice if MAI fails: attach its key when the secret exists.
+  # Paxa Transcribe is the 2nd choice if MAI fails: attach its key when the secret exists.
   if gcloud secrets describe paxa-api-key --project "$PROJECT" >/dev/null 2>&1; then
     SECRETS="$SECRETS,PAXA_API_KEY=paxa-api-key:latest"
   fi

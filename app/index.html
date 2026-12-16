@@ -53,6 +53,15 @@
           <option value="phone">Phone</option>
         </select>
       </label>
+      <label>Transcription engine
+        <select name="stt">
+          <option value="">Relay default</option>
+          <option value="mai">MAI-Transcribe 2.5 (Azure)</option>
+          <option value="paxa">Paxa Transcribe</option>
+          <option value="gpt">GPT-Transcribe (OpenAI)</option>
+          <option value="grok">Grok live text only</option>
+        </select>
+      </label>
       <div class="actions">
         <button type="button" id="close-settings" class="secondary">Cancel</button>
         <button type="submit">Save and restart</button>

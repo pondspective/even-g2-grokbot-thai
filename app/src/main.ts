@@ -43,12 +43,14 @@ interface Settings {
   token: string
   display: DisplayMode
   mic: 'glasses' | 'phone'
+  stt: '' | 'mai' | 'paxa' | 'gpt' | 'grok' // final-pass engine; '' = relay default
 }
 const DEFAULTS: Settings = {
   relayUrl: import.meta.env.VITE_RELAY_URL ?? '',
   token: import.meta.env.VITE_RELAY_TOKEN ?? '',
   display: (import.meta.env.VITE_DISPLAY_MODE as DisplayMode) ?? 'image',
   mic: 'glasses',
+  stt: '',
 }
 const CFG_KEY = 'g2grok.settings'
 // The Dashboard widget (public/widget/manifest.json) reads the relay token from this key as a plain string.
@@ -380,7 +382,7 @@ async function main() {
     convo.start(listenStartedAt)
     listening = true
     draw()
-    relay.sendJson({ type: 'start' })
+    relay.sendJson(settings.stt ? { type: 'start', final_stt: settings.stt } : { type: 'start' })
     const source = settings.mic === 'phone' ? AudioInputSource.Phone : AudioInputSource.Glasses
     const ok = await link('mic on', LIMIT.mic, () => bridge.audioControl(true, source))
       .catch(e => { log(`${e}`); return false })
@@ -503,6 +505,7 @@ function bindSettingsForm(bridge: EvenAppBridge, s: Settings) {
   field('token').value = s.token
   field('display').value = s.display
   field('mic').value = s.mic
+  field('stt').value = s.stt
   const dlg = document.getElementById('settings-menu') as HTMLDialogElement | null
   document.getElementById('open-settings')?.addEventListener('click', openSettings)
   document.getElementById('close-settings')?.addEventListener('click', () => dlg?.close())
@@ -513,6 +516,7 @@ function bindSettingsForm(bridge: EvenAppBridge, s: Settings) {
       token: field('token').value.trim(),
       display: field('display').value as DisplayMode,
       mic: field('mic').value as Settings['mic'],
+      stt: field('stt').value as Settings['stt'],
     }
     const saved = await link('save settings', LIMIT.storage, () => bridge.setLocalStorage(CFG_KEY, JSON.stringify(next)))
       .catch(e => { console.warn('[g2grok]', `${e}`); return false })

@@ -71,8 +71,9 @@ printf %s "<RELAY_APP_TOKEN>" | gcloud secrets create relay-app-token --data-fil
 printf %s "<MCP_TOKEN>"       | gcloud secrets create mcp-token       --data-file=-
 printf %s "<Azure key>"       | gcloud secrets create azure-speech-key --data-file=-  # see "Azure for MAI" below
 printf %s "<PAXA key>"        | gcloud secrets create paxa-api-key    --data-file=-   # optional, paxalabs.com
+printf %s "<OpenAI key>"      | gcloud secrets create openai-api-key  --data-file=-   # optional, for GPT-Transcribe
 # let Cloud Run read them (replace PROJECT_NUMBER)
-for s in xai-api-key relay-app-token mcp-token azure-speech-key paxa-api-key; do
+for s in xai-api-key relay-app-token mcp-token azure-speech-key paxa-api-key openai-api-key; do
   gcloud secrets add-iam-policy-binding $s \
     --member=serviceAccount:PROJECT_NUMBER-compute@developer.gserviceaccount.com \
     --role=roles/secretmanager.secretAccessor
@@ -195,7 +196,7 @@ App Runner doesn't support WebSockets and is closed to new customers, so use a s
 (`your.domain { reverse_proxy localhost:8080 }`).
 
 ## Score speech-to-text on your own voice (do this before step 3)
-The leaderboard is someone else's audio. This scores Grok live, Grok whole-clip, Paxa STT Lite and
+The leaderboard is someone else's audio. This scores Grok live, Grok whole-clip, Paxa Transcribe and
 (optionally) PoopeyASR on your voice, through the G2 mic, with your Thai-English mixing.
 
 ```bash
@@ -249,11 +250,12 @@ npm run dev && npm run sim          # Even Hub simulator; automation API on :989
 | `STT_KEYTERMS` | empty | comma-separated words to bias STT (names, brands: `FrontRunnr,Even G2`); sent to Grok as `keyterm` and Paxa as `vocabulary` |
 | `LIVE_STT` | `grok` | live text while you talk: `grok` (default) or `mai` (MAI-Transcribe-2-Streaming through the Azure Speech SDK, **public preview, no SLA**; reuses `AZURE_SPEECH_KEY`). It takes the region from a regional endpoint like `https://southeastasia.api.cognitive.microsoft.com`, or set `AZURE_SPEECH_REGION`. No phrase list: `STT_KEYTERMS` is not used. On one 12 s Thai clip it was clean but misheard one phrase ("Cinema Land"), so compare on your voice with `score_stt.py` before switching |
 | `AZURE_SPEECH_REGION` | from the endpoint | only for `LIVE_STT=mai` with a custom-domain endpoint |
-| `FINAL_STT` | `mai` | whole-clip pass after release: `mai` (MAI-Transcribe-2.5, default), `paxa` (Paxa STT Lite preview), or `grok`. With `mai` and `PAXA_API_KEY` set, Paxa is tried if MAI fails, then Grok |
+| `FINAL_STT` | `mai` | whole-clip pass after release: `mai` (MAI-Transcribe-2.5, default), `paxa` (Paxa Transcribe, `paxa-transcribe-v1`), or `grok`. With `mai` and `PAXA_API_KEY` set, Paxa is tried if MAI fails, then Grok |
 | `AZURE_SPEECH_ENDPOINT` / `AZURE_SPEECH_KEY` | empty | Azure Speech resource for MAI (Southeast Asia) |
 | `MAI_MODEL` | `MAI-Transcribe-2.5` | or `MAI-Transcribe-2` (exact casing) |
 | `MAI_STYLE` | API default (`verbatim`) | `clean` drops fillers |
 | `PAXA_API_KEY` | empty | Paxa Labs key (paxalabs.com) |
+| `OPENAI_API_KEY` | empty | OpenAI key, only for GPT-Transcribe (`OPENAI_STT_MODEL`, default `gpt-transcribe`). Pick the engine in the phone app: ⚙ Settings → Transcription engine |
 | `PAXA_STYLE` / `PAXA_CONVENTION` | API defaults | `clean` drops fillers; `written` changes Thai output form |
 | `RECORD_LAST` | `0` | keep last N clips + transcripts for `/debug/recordings.zip` |
 | `XAI_MODEL` | `grok-4.7` | model for plain Grok mode |
