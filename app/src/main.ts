@@ -30,7 +30,8 @@ import {
   loadFonts, paginate, renderGray, samePixels, splitTiles, wrapText,
 } from './render'
 import { RelayClient, type RelayMessage } from './relay'
-import { Conversation, type Reply } from './convo'
+import { Conversation, replyBody, type Reply } from './convo'
+import { parseHistory, serializeHistory } from './history'
 import { LIMIT, createLink } from './link'
 
 // Every bridge call (drawing, mic, storage, page, exit) goes through this: one at a time, time-limited.
@@ -53,6 +54,7 @@ const DEFAULTS: Settings = {
   stt: '',
 }
 const CFG_KEY = 'g2grok.settings'
+const HISTORY_KEY = 'g2grok.history'
 // The Dashboard widget (public/widget/manifest.json) reads the relay token from this key as a plain string.
 const WIDGET_TOKEN_KEY = 'g2grok.widgetToken'
 
@@ -217,6 +219,16 @@ async function main() {
   document.getElementById('preview')?.appendChild(canvas) // phone shows what the glasses show
 
   const convo = new Conversation()
+  // Chat history: restored now, saved after every change (see saveHistory), so a slip out of the app loses nothing.
+  convo.restore(parseHistory(await link('read history', LIMIT.storage, () => bridge.getLocalStorage(HISTORY_KEY)).catch(() => undefined)))
+  let savedHistory = serializeHistory(convo.replies)
+  function saveHistory() {
+    const json = serializeHistory(convo.replies)
+    if (json === savedHistory) return
+    savedHistory = json
+    void link('save history', LIMIT.storage, () => bridge.setLocalStorage(HISTORY_KEY, json))
+      .then(ok => { if (!ok) { savedHistory = ''; log('history not saved') } }, e => { savedHistory = ''; log(`${e}`) })
+  }
   let listening = false // the mic is open (convo.mode can already have moved on)
   let listenStartedAt = 0
 
@@ -231,7 +243,7 @@ async function main() {
     }
     return pages
   }
-  const pageCount = (r: Reply) => pagesOf(r.text).length
+  const pageCount = (r: Reply) => pagesOf(replyBody(r)).length
 
   // ---- glasses page
   // Try the layout with z-order first, then without it (older firmware). For each, create the startup
@@ -271,7 +283,7 @@ async function main() {
 
   function model(): { header: string; body: string; lines?: string[]; footer: string } {
     const shown = convo.shown
-    const pages = shown ? pagesOf(shown.text) : []
+    const pages = shown ? pagesOf(replyBody(shown)) : []
     const status = {
       header: convo.statusLine(Date.now(), { connected: relay?.connected ?? false, pages: Math.max(1, pages.length) }),
       footer: convo.hint(pages.length),
@@ -350,6 +362,7 @@ async function main() {
       case 'reply':
         convo.reply(m.msg_id, m.text) // stays off screen while you are recording
         convo.wake(Date.now()) // lit, and 60 s from now before it goes dark
+        saveHistory()
         log(`reply ${m.msg_id} via ${m.via}${listening ? ' (kept: recording)' : ''}`)
         draw()
         break
