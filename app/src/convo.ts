@@ -6,6 +6,8 @@
 //   reply in place and keeps the page you are on.
 // - A reply to an older question never takes over while a newer question is in flight.
 // - The status line always says what the app is doing, with a timer while you wait.
+// - Swiping on the Ready screen opens the history (replies, with the question above each). The
+//   history is saved on the phone by main.ts and restored at startup.
 // - A reply screen goes dark 60 s after the reply arrived or you last touched the glasses. A touch
 //   while dark only brings the reply back. A new reply, a follow-up or an error lights it too.
 //
@@ -14,7 +16,12 @@
 export type Mode = 'idle' | 'listening' | 'transcribing' | 'waiting' | 'reply' | 'error'
 export interface Reply { id: string; question: string; text: string }
 
-const MAX_REPLIES = 10
+/** What a history entry shows: your question, then the Bot's answer. */
+export function replyBody(r: Reply): string {
+  return r.question ? `คุณ: ${r.question}\n\n${r.text}` : r.text
+}
+
+export const MAX_REPLIES = 50 // chat history kept (and saved) for scrolling back
 const START_ERROR_MS = 3000 // an error this soon after "start" means the live STT could not open
 export const SLEEP_AFTER_MS = 60_000 // a reply stays lit this long after it arrives or after your last touch
 
@@ -69,6 +76,11 @@ export class Conversation {
     this.sleeping = false
     this.lastActivity = now
     return was
+  }
+
+  /** Load saved history at startup. Quiet: nothing is "new", and the screen stays on Ready. */
+  restore(saved: Reply[]): void {
+    this.replies = saved.slice(-MAX_REPLIES)
   }
 
   start(now: number): void {
@@ -231,7 +243,7 @@ export class Conversation {
       case 'waiting': return 'tap: ask again · double tap/menu: stop'
       case 'reply': return pages > 1 || this.replies.length > 1 ? 'swipe: read · tap: talk · double tap/menu: back' : 'tap: talk · double tap/menu: back'
       case 'error': return 'tap: talk · double tap/menu: back'
-      default: return 'tap: talk · double tap: exit'
+      default: return this.replies.length ? 'tap: talk · swipe: history · double tap: exit' : 'tap: talk · double tap: exit'
     }
   }
 

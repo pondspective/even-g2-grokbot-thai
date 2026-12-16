@@ -47,7 +47,7 @@ if [ "$LIVE_STT" = "mai" ] && [ "$FINAL_STT" != "mai" ]; then
   EXTRA_ENV=",AZURE_SPEECH_ENDPOINT=$AZURE_SPEECH_ENDPOINT"
 fi
 if [ "$FINAL_STT" = "mai" ]; then
-  # Paxa STT Lite (preview) is the 2nd choice if MAI fails: attach its key when the secret exists.
+  # Paxa Transcribe is the 2nd choice if MAI fails: attach its key when the secret exists.
   if gcloud secrets describe paxa-api-key --project "$PROJECT" >/dev/null 2>&1; then
     SECRETS="$SECRETS,PAXA_API_KEY=paxa-api-key:latest"
   fi
@@ -67,6 +67,12 @@ elif gcloud secrets describe claude-mcp-token --project "$PROJECT" >/dev/null 2>
   # Lets Claude Duet call show_on_glasses in every mode. Skipped in claude mode, which attaches it above.
   SECRETS="$SECRETS,CLAUDE_MCP_TOKEN=claude-mcp-token:latest"
 fi
+
+# Engines picked on the phone's settings page need their keys on the relay: attach each key whose secret exists.
+case "$SECRETS" in *PAXA_API_KEY=*) ;; *)
+  gcloud secrets describe paxa-api-key --project "$PROJECT" >/dev/null 2>&1 && SECRETS="$SECRETS,PAXA_API_KEY=paxa-api-key:latest" ;;
+esac
+gcloud secrets describe openai-api-key --project "$PROJECT" >/dev/null 2>&1 && SECRETS="$SECRETS,OPENAI_API_KEY=openai-api-key:latest"
 
 cd "$(dirname "$0")/.."
 
