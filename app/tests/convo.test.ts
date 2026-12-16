@@ -307,3 +307,74 @@ test('a follow-up or an error lights the screen again without a touch', () => {
   assert.equal(c.asleep, false)
   assert.equal(c.mode, 'error')
 })
+
+// A message can arrive with a msg_id the app never asked about (e.g. the Duet side pushing a
+// note). It has no question, so it is shown or kept without disturbing the screen.
+test('an unasked message on Ready is shown straight away with no question', () => {
+  const c = new Conversation()
+  c.reply('duet-abc', '[Duet] ประชุมบ่ายสาม')
+  assert.equal(c.mode, 'reply')
+  assert.equal(c.shown?.id, 'duet-abc')
+  assert.equal(c.shown?.question, '')
+  assert.equal(c.shown?.text, '[Duet] ประชุมบ่ายสาม')
+})
+
+test('an unasked message on a dark reply screen lights it and keeps the reply being read', () => {
+  const c = new Conversation()
+  asked(c)
+  c.reply('q1', 'คำตอบ')
+  c.wake(0)
+  c.tick(60_000)
+  assert.equal(c.asleep, true)
+  c.reply('duet-abc', '[Duet] ประชุมบ่ายสาม')
+  assert.equal(c.asleep, false)
+  assert.equal(c.mode, 'reply')
+  assert.equal(c.shown?.id, 'q1')
+  assert.match(c.statusLine(60_000, { connected: true, pages: 1 }), /\+1 new/)
+})
+
+test('an unasked message while recording keeps the recording and counts as +1 new', () => {
+  const c = new Conversation()
+  asked(c)
+  c.reply('q1', 'คำตอบ')
+  c.start(5000)
+  c.partial('กำลังพูด')
+  c.reply('duet-abc', '[Duet] ประชุมบ่ายสาม')
+  assert.equal(c.mode, 'listening')
+  assert.equal(c.transcript, 'กำลังพูด')
+  assert.match(c.statusLine(6000, { connected: true, pages: 1 }), /\+1 new/)
+})
+
+test('an unasked message while waiting does not take the screen, and the awaited answer still does', () => {
+  const c = new Conversation()
+  asked(c, 'q1')
+  c.reply('duet-abc', '[Duet] ประชุมบ่ายสาม')
+  assert.equal(c.mode, 'waiting')
+  assert.equal(c.shown, undefined)
+  assert.match(c.statusLine(3000, { connected: true, pages: 1 }), /\+1 new/)
+  c.reply('q1', 'คำตอบ')
+  assert.equal(c.mode, 'reply')
+  assert.equal(c.shown?.id, 'q1')
+  assert.equal(c.shown?.text, 'คำตอบ')
+})
+
+test('an unasked message while reading another reply does not change the screen', () => {
+  const c = new Conversation()
+  asked(c)
+  c.reply('q1', 'คำตอบ')
+  c.reply('duet-abc', '[Duet] ประชุมบ่ายสาม')
+  assert.equal(c.mode, 'reply')
+  assert.equal(c.shown?.id, 'q1')
+  assert.match(c.statusLine(0, { connected: true, pages: 1 }), /\+1 new/)
+})
+
+test('an unasked message is reachable by swiping, and the +1 new goes away once shown', () => {
+  const c = new Conversation()
+  asked(c)
+  c.reply('q1', 'คำตอบ')
+  c.reply('duet-abc', '[Duet] ประชุมบ่ายสาม')
+  c.scroll(1, onePage)
+  assert.equal(c.shown?.id, 'duet-abc')
+  assert.equal(c.shown?.text, '[Duet] ประชุมบ่ายสาม')
+  assert.doesNotMatch(c.statusLine(0, { connected: true, pages: 1 }), /new/)
+})

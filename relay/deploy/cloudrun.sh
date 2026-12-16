@@ -5,12 +5,15 @@
 #         xai-api-key, relay-app-token, mcp-token            (always)
 #         grokbot-webhook-url, grokbot-webhook-key           (only for BOT_MODE=grokbot)
 #         cursor-api-key (only for BOT_MODE=grokchat; also needs GROKBOT_NAME=<exact bot name>)
+#         claude-routine-url, claude-routine-token, claude-mcp-token   (only for BOT_MODE=claude)
+#         claude-mcp-token                                   (any other mode, optional: attached when it exists, so Claude Duet can call show_on_glasses)
 #         azure-speech-key                                   (only for FINAL_STT=mai, the default)
 #         paxa-api-key                                       (FINAL_STT=paxa, or optional 2nd choice behind MAI)
 # For FINAL_STT=mai also set AZURE_SPEECH_ENDPOINT=https://<name>.cognitiveservices.azure.com (southeastasia resource).
 # Optional: RECORD_LAST=40 keeps your last 40 clips for tools/score_stt.py (in memory, lost on restart).
 # First deploy with BOT_MODE=xai (no Grok Bot yet), then rerun with BOT_MODE=grokbot.
 # BOT_MODE=grokchat sends glasses text into the Grok Bot chat via Cursor (fast, undocumented API; xAI fallback on by default).
+# BOT_MODE=claude starts a Claude Code routine (claude.ai/code/routines); the routine answers through the relay's /mcp.
 set -euo pipefail
 
 PROJECT="${PROJECT:?set PROJECT=your-gcp-project-id}"
@@ -58,6 +61,12 @@ if [ "$BOT_MODE" = "grokchat" ]; then
   SECRETS="$SECRETS,CURSOR_API_KEY=cursor-api-key:latest"
   EXTRA_ENV="$EXTRA_ENV,GROKBOT_NAME=$GROKBOT_NAME"
 fi
+if [ "$BOT_MODE" = "claude" ]; then
+  SECRETS="$SECRETS,CLAUDE_ROUTINE_URL=claude-routine-url:latest,CLAUDE_ROUTINE_TOKEN=claude-routine-token:latest,CLAUDE_MCP_TOKEN=claude-mcp-token:latest"
+elif gcloud secrets describe claude-mcp-token --project "$PROJECT" >/dev/null 2>&1; then
+  # Lets Claude Duet call show_on_glasses in every mode. Skipped in claude mode, which attaches it above.
+  SECRETS="$SECRETS,CLAUDE_MCP_TOKEN=claude-mcp-token:latest"
+fi
 
 cd "$(dirname "$0")/.."
 
@@ -79,3 +88,4 @@ echo
 echo "Relay:          $URL/healthz"
 echo "Glasses app:    ${URL/https:/wss:}/ws"
 echo "Grok Bot MCP:   $URL/mcp   (header  Authorization: Bearer <MCP_TOKEN>)"
+echo "Claude MCP:     $URL/mcp   (same URL; sign-in method API key = CLAUDE_MCP_TOKEN)"

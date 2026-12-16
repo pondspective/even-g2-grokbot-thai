@@ -1,9 +1,9 @@
-"""Relay between the Even G2 app, Grok STT and Grok Bot.
+"""Relay between the Even G2 app, Grok STT and Grok Bot (or a Claude Code routine).
 
 Endpoints
   GET  /healthz              liveness
   WS   /ws?token=...          the glasses app (PCM in, Thai text out)
-  POST /mcp                   MCP server (Bearer MCP_TOKEN) with tool `reply_to_glasses`
+  POST /mcp                   MCP server (Bearer MCP_TOKEN or CLAUDE_MCP_TOKEN): `reply_to_glasses`, `show_on_glasses`
   POST /reply                 same as the tool, as plain JSON (Bearer MCP_TOKEN)
   GET  /widget?token=...      Dashboard widget data: status, usage, English summary of the last reply
 
@@ -52,6 +52,9 @@ class ReplyIn(BaseModel):
 
 
 MAX_REPLY_CHARS = 1200  # the glasses show about 4 short pages; longer replies get cut
+SHOWN = "Shown on the glasses."
+# The queue is in memory and an idle Cloud Run instance shuts down, so do not promise delivery.
+OFFLINE = "Glasses are offline. Saved, but it may be lost: also post this in the chat."
 MAX_UTTERANCE_BYTES = 16000 * 2 * 300  # 5 minutes of PCM16 mono
 MIN_UTTERANCE_BYTES = 16000 * 2 // 4  # under 0.25 s is not worth a Paxa call
 
@@ -66,6 +69,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     if missing:
         raise RuntimeError(f"Missing settings: {', '.join(missing)}")
 
+    bot_name = "Claude" if s.bot_mode == "claude" else "Grok Bot"
+    # "... has not answered yet, look in the Bot's chat / in Claude Code"
+    no_reply = f"{bot_name} ยังไม่ตอบ " + ("ดูใน Claude Code" if s.bot_mode == "claude" else "ดูในแชทของ Bot")
     hub = Hub()
     http = httpx.AsyncClient()
     chat = GrokChat(s, http) if s.bot_mode == "grokchat" else None
@@ -74,12 +80,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lambda text: bot.ask_xai(s, http, text, system=widget.SUMMARY_PROMPT, max_tokens=120)
     )
 
-    # ----- MCP server Grok Bot connects to ---------------------------------
+    # ----- MCP server Grok Bot and Claude connect to ---------------------------------
     mcp = MCPServer(
         name="even-g2-glasses",
         instructions=(
             "Delivers answers to Pond's Even G2 smart glasses. When a run gives you a msg_id, "
-            "answer the question, then call reply_to_glasses once with that msg_id and your answer."
+            "answer the question, then call reply_to_glasses with that msg_id and your answer. "
+            "To send something that is not an answer to a msg_id, call show_on_glasses."
         ),
     )
 
@@ -88,15 +95,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         description=(
             "Show your answer on Pond's Even G2 glasses. Use the msg_id from the request. "
             "Plain text only, Thai unless asked otherwise, ideally under 300 characters "
-            "(the display is small). Call once per msg_id."
+            "(the display is small). Calling again with the same msg_id replaces the text."
         ),
     )
     async def reply_to_glasses(msg_id: str, text: str) -> str:
         text = (text or "").strip()[:MAX_REPLY_CHARS]
         if not text:
             return "Empty text: nothing was shown."
-        delivered = await hub.deliver(msg_id, text, via="grokbot")
-        return "Shown on the glasses." if delivered else "Glasses are offline; the reply will show when they reconnect."
+        delivered = await hub.deliver(msg_id, text, via="claude" if s.bot_mode == "claude" else "grokbot")
+        return SHOWN if delivered else OFFLINE
+
+    @mcp.tool(
+        name="show_on_glasses",
+        description=(
+            "Put a message on Pond's Even G2 glasses when there is no msg_id to answer, for example a reminder "
+            "or a finished task. Plain text only, Thai unless asked otherwise, ideally under 300 characters "
+            "(the display is small)."
+        ),
+    )
+    async def show_on_glasses(text: str) -> str:
+        text = (text or "").strip()
+        if not text:
+            return "Empty text: nothing was shown."
+        message = f"[Duet] {text}"[:MAX_REPLY_CHARS]  # so it is not mistaken for an answer
+        delivered = await hub.deliver(f"duet-{uuid.uuid4().hex[:12]}", message, via="duet")
+        return SHOWN if delivered else OFFLINE
 
     security = (
         TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=list(s.mcp_allowed_hosts))
@@ -119,7 +142,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def mcp_auth(request: Request, call_next):
         if request.url.path.startswith("/mcp"):
             auth = request.headers.get("authorization", "")
-            if not _same(s.mcp_token, auth.removeprefix("Bearer ").strip()):
+            token = auth.removeprefix("Bearer ").strip()
+            if not (_same(s.mcp_token, token) or _same(s.claude_mcp_token, token)):
                 return JSONResponse({"error": "unauthorized"}, status_code=401)
         return await call_next(request)
 
@@ -188,6 +212,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         hub.add(sid, send)
         await send({"type": "ready", "bot_mode": s.bot_mode, "final_stt": s.final_stt, "live_stt": s.live_stt})
+        await hub.flush(send)
         stt: SttSession | MaiLiveSession | None = None
         utt_pcm: bytearray | None = None  # whole utterance, for the Paxa pass and recordings
 
@@ -316,12 +341,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if chat is not None:
                 p.timeout_task = asyncio.create_task(grokchat_turn(p, chat))
                 return
-            await bot.send_to_grokbot(s, http, msg_id, text)
+            if s.bot_mode == "claude":
+                turns = hub.recent_turns()
+                hub.remember(msg_id, text)
+                await bot.send_to_claude(s, http, msg_id, text, turns)
+            else:
+                await bot.send_to_grokbot(s, http, msg_id, text)
             p.timeout_task = asyncio.create_task(reply_timeout(p))
         except bot.BotError as exc:
             hub.pending.pop(msg_id, None)
             log.error("%s", exc)
-            if s.fallback_to_xai and s.bot_mode in ("grokbot", "grokchat"):
+            if s.fallback_to_xai and s.bot_mode in ("grokbot", "grokchat", "claude"):
                 await fallback(p, reason=str(exc))
             else:
                 await notify(sid, {"type": "error", "message": str(exc)})
@@ -346,7 +376,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await fallback(p, reason="timeout")
             else:
                 hub.pending.pop(p.msg_id, None)
-                await notify(p.session_id, {"type": "status", "text": "Grok Bot ยังไม่ตอบ ดูในแชทของ Bot"})
+                await notify(p.session_id, {"type": "status", "text": no_reply})
             return
         except bot.BotError as exc:
             log.error("%s", exc)
@@ -392,7 +422,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await fallback(p, reason="timeout")
         else:
             hub.pending.pop(p.msg_id, None)
-            await notify(p.session_id, {"type": "status", "text": "Grok Bot ยังไม่ตอบ ดูในแชทของ Bot"})
+            await notify(p.session_id, {"type": "status", "text": no_reply})
 
     async def fallback(p: Pending, reason: str) -> None:
         log.info("Falling back to plain Grok for %s (%s)", p.msg_id, reason)

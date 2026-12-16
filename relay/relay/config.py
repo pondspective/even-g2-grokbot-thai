@@ -63,13 +63,20 @@ class Settings:
     # 0 = off. Used to score STT on your own voice through the G2 mic.
     record_last: int = field(default_factory=lambda: int(_env("RECORD_LAST", "0")))
 
-    # Where the transcript goes: "grokbot" (routine webhook) or "xai" (plain Grok model call).
+    # Where the transcript goes: "grokbot" (routine webhook), "grokchat" (the Bot's chat), "claude" (a Claude Code
+    # routine) or "xai" (plain Grok model call).
     bot_mode: str = field(default_factory=lambda: _env("BOT_MODE", "grokbot").lower())
     grokbot_webhook_url: str = field(default_factory=lambda: _env("GROKBOT_WEBHOOK_URL"))
     grokbot_webhook_key: str = field(default_factory=lambda: _env("GROKBOT_WEBHOOK_KEY"))
-    # Seconds to wait for Grok Bot's reply before telling the wearer (and falling back if enabled).
+    # BOT_MODE=claude: the routine's API trigger (claude.ai/code/routines). The token can only start that routine.
+    claude_routine_url: str = field(default_factory=lambda: _env("CLAUDE_ROUTINE_URL"))
+    claude_routine_token: str = field(default_factory=lambda: _env("CLAUDE_ROUTINE_TOKEN"))
+    # Bearer token Claude (the routine, or Claude Duet) sends to /mcp, separate from Grok Bot's MCP_TOKEN so either
+    # can be cut off alone. Optional outside BOT_MODE=claude. Not accepted on POST /reply.
+    claude_mcp_token: str = field(default_factory=lambda: _env("CLAUDE_MCP_TOKEN"))
+    # Seconds to wait for the Bot's reply before telling the wearer (and falling back if enabled).
     reply_timeout_s: float = field(default_factory=lambda: float(_env("REPLY_TIMEOUT_S", "120")))
-    # If Grok Bot does not answer in time, ask the plain Grok model instead.
+    # If the Bot does not answer in time, ask the plain Grok model instead.
     fallback_to_xai: bool = field(default_factory=lambda: _env("FALLBACK_TO_XAI", "false").lower() == "true")
 
     # BOT_MODE=grokchat: send into the Grok Bot chat through Cursor's (undocumented) GrokBotService RPCs.
@@ -121,6 +128,12 @@ class Settings:
             }
         if self.bot_mode == "grokchat":
             need |= {"CURSOR_API_KEY": self.cursor_api_key, "GROKBOT_NAME": self.grokbot_name}
+        if self.bot_mode == "claude":
+            need |= {
+                "CLAUDE_ROUTINE_URL": self.claude_routine_url,
+                "CLAUDE_ROUTINE_TOKEN": self.claude_routine_token,
+                "CLAUDE_MCP_TOKEN": self.claude_mcp_token,
+            }
         if self.live_stt == "mai":
             need["AZURE_SPEECH_KEY"] = self.azure_speech_key
             if not self.azure_speech_region and ".api.cognitive.microsoft.com" not in self.azure_speech_endpoint:

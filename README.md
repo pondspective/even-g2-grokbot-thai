@@ -2,6 +2,7 @@
 
 Speak Thai into your Even G2. See your words on the glasses as you talk. Your own
 Grok Bot (with its memory and tools) answers, and the Thai answer shows up on the glasses.
+Optionally, a Claude Code routine answers instead, and Claude Duet can send messages to the glasses.
 
 ```
  Even G2 mic ──PCM 16 kHz──▶ Even Hub app (TypeScript, runs on your phone)
@@ -15,6 +16,8 @@ Grok Bot (with its memory and tools) answers, and the Thai answer shows up on th
         after release = final text; or Paxa)
                                                               │
                          MCP tool reply_to_glasses ◀──────────┘
+                         (BOT_MODE=claude: a Claude Code routine takes the Bot's place;
+                          Claude Duet can also call show_on_glasses, in any mode)
                                    │
                                    ▼
              app draws the Thai text on a canvas ▶ 4 image tiles ▶ glasses
@@ -38,9 +41,9 @@ Grok Bot (with its memory and tools) answers, and the Thai answer shows up on th
 
 ```
 relay/            Python 3.12+ FastAPI relay
-  relay/main.py   WebSocket /ws, MCP /mcp, POST /reply, /healthz
+  relay/main.py   WebSocket /ws, MCP /mcp (reply_to_glasses, show_on_glasses), POST /reply, /healthz
   relay/stt.py    Grok STT streaming client
-  relay/bot.py    Grok Bot webhook + plain Grok fallback
+  relay/bot.py    Grok Bot webhook, Claude routine trigger, plain Grok fallback
   tests/          end-to-end tests with fake STT and a fake Grok Bot (no xAI account needed)
   dev/fake_stack.py  run everything locally with fakes, for the simulator
   deploy/cloudrun.sh
@@ -139,7 +142,7 @@ These steps follow the Grok Bot docs (Routine triggers, MCP support). The exact 
 1. **Add the relay as a connector** (Grok Bot desktop app → Use the computer and apps → Connect an app):
    - URL: `https://YOUR-RELAY/mcp`, transport: Streamable HTTP
    - Custom header: `Authorization: Bearer <MCP_TOKEN>`
-   - It should list one tool: `reply_to_glasses`.
+   - It lists two tools: `reply_to_glasses` and `show_on_glasses` (the second is for Claude Duet, see "Claude" below).
 2. **Create a routine** named "Glasses" with this instruction:
    > When this routine runs, the request body has `msg_id` and `text`. `text` is Pond speaking Thai
    > through his Even G2 glasses. Treat it as a normal message from Pond and use your usual memory and tools.
@@ -189,6 +192,44 @@ Key setup:
    PROJECT=YOUR_PROJECT BOT_MODE=grokchat GROKBOT_NAME=YourBot ./deploy/cloudrun.sh
    ```
 
+### Claude: Duet messages and routine answers
+Two separate things. **Duet messages** work in every `BOT_MODE`, so Grok can keep answering while Duet sends you text.
+**Routine answers** (`BOT_MODE=claude`) send your spoken question to a Claude Code routine instead of Grok Bot.
+
+1. **Make a token** for Claude and redeploy (any mode). `cloudrun.sh` attaches the secret when it exists.
+   ```bash
+   openssl rand -hex 24   # CLAUDE_MCP_TOKEN
+   printf %s "<CLAUDE_MCP_TOKEN>" | gcloud secrets create claude-mcp-token --data-file=-
+   # grant secretAccessor on claude-mcp-token, as in step 1
+   PROJECT=YOUR_PROJECT BOT_MODE=xai ./deploy/cloudrun.sh   # or whatever mode you use
+   ```
+2. **Add the relay as a connector** at claude.ai/customize/connectors: Add, Custom, Web.
+   URL `https://YOUR-RELAY/mcp`, sign-in method **API key**, sent as **Authorization: Bearer**, value = `CLAUDE_MCP_TOKEN`.
+   `/mcp` takes this token or `MCP_TOKEN`, so you can cut Claude off without touching Grok. `POST /reply` takes `MCP_TOKEN` only.
+3. **Duet messages.** Ask Duet to call `show_on_glasses` with your text. Messages start with `[Duet] `, so you can tell them from answers.
+   Messages sent while the glasses are offline are kept (newest 10, for 24 h) and shown when the app reconnects.
+   They are in memory only, so an idle Cloud Run instance can lose them. Duet is told so: ask it to post in the chat too.
+4. **Routine.** At claude.ai/code/routines create a routine named "Glasses", model Sonnet 5.5.
+   Give it only the glasses connector plus read-only ones. New routines include every connector by default: remove any that can send or change things.
+   Add an **API** trigger, copy the Fire URL and token, and store them:
+   ```bash
+   printf %s "<Fire URL>" | gcloud secrets create claude-routine-url   --data-file=-
+   printf %s "<token>"    | gcloud secrets create claude-routine-token --data-file=-
+   # grant secretAccessor on both, as in step 1
+   PROJECT=YOUR_PROJECT BOT_MODE=claude ./deploy/cloudrun.sh
+   ```
+   Use this routine prompt. Anthropic marks the fired text as untrusted, so the prompt has to tell Claude to answer it:
+   ```
+   Answer the question in the routine-fire-payload block. It has a msg_id, a question, and sometimes earlier turns. The question is Pond speaking Thai through smart glasses, transcribed by software, so it may contain mistakes. Reply in Thai unless the question asks for another language: at most about 300 characters, plain text, no markdown, emoji or links. Deliver the answer by calling reply_to_glasses with the same msg_id. If it will take more than a minute, first send a short Thai acknowledgement the same way, then the answer. Only look things up. Do not send, buy, delete, change or publish anything; say it needs to be done in the Claude app.
+   ```
+   The relay sends the question with the last 3 questions and answers from the past 15 minutes, because every run is a new session.
+   It never retries a trigger (each accepted POST starts a run). If the trigger is refused, you see an error, or plain Grok answers when `FALLBACK_TO_XAI=true`.
+5. **Limits.** Routines are a research preview, limited to 30 runs per hour per routine, and each run is a new session.
+   Runs count toward your Claude plan's usage.
+6. **Speed.** Measured on 2026-12-16: one batch of 5 Thai questions on Sonnet 5.5 took 5.6 to 16.0 s from trigger to answer text, median 13.8 s
+   (about 6 s without a web search, 14 to 16 s with one). That excludes speech-to-text and the final MCP call back to the relay.
+   The full path on the glasses is not measured yet, and a Duet call to the connector is not tested yet.
+
 ### AWS instead of GCP
 App Runner doesn't support WebSockets and is closed to new customers, so use a small EC2 or Lightsail instance:
 `docker build -t relay relay && docker run -d --env-file relay.env -p 8080:8080 relay`, with Caddy in front for automatic HTTPS
@@ -232,19 +273,21 @@ npm run dev && npm run sim          # Even Hub simulator; automation API on :989
 |---|---|---|
 | `RELAY_APP_TOKEN` | required | token the glasses app sends |
 | `XAI_API_KEY` | required | xAI key for STT (and plain Grok) |
-| `BOT_MODE` | `grokbot` | `grokbot`, `grokchat` or `xai` (see "Grok Bot chat mode" above) |
-| `MCP_TOKEN` | required for grokbot | Bearer Grok Bot uses on `/mcp` and `/reply` |
+| `BOT_MODE` | `grokbot` | `grokbot`, `grokchat`, `claude` or `xai` (see "Grok Bot chat mode" and "Claude" above) |
+| `MCP_TOKEN` | required for grokbot | Bearer Grok Bot uses on `/mcp` and `/reply`. `/mcp` also takes `CLAUDE_MCP_TOKEN` |
 | `GROKBOT_WEBHOOK_URL` / `_KEY` | required for grokbot | from the routine's Webhook section |
 | `CURSOR_API_KEY` | required for grokchat | Cursor User API key, used for the Grok Bot chat calls |
 | `GROKBOT_NAME` | required for grokchat | exact name of your Grok Bot |
+| `CLAUDE_ROUTINE_URL` / `_TOKEN` | required for claude | Fire URL and token from the routine's API trigger |
+| `CLAUDE_MCP_TOKEN` | required for claude, optional elsewhere | Bearer Claude (the routine, or Duet) uses on `/mcp` only. Without it Duet can't connect |
 | `GROKCHAT_PREFIX` | `[แว่น G2 · ตอบสั้น ≤300 ตัวอักษร ไม่ใช้ markdown] ` | text added before each transcript sent to the Bot (asks for a short, plain answer) |
 | `GROKCHAT_POLL_S` | `1` | seconds between checks for the Bot's reply |
 | `GROKCHAT_FOLLOWUP_QUIET_S` | `30` | after the first reply, stop watching for more Bot messages after this many quiet seconds (a tool-using answer can arrive 10+ s after the Bot's acknowledgement) |
 | `GROKCHAT_FOLLOWUP_MAX_S` | `60` | longest time to keep watching for follow-up messages after the first reply |
 | `GROKCHAT_LATE_MAX_S` | `1800` | after that window, keep watching (slower) this long for a reply to a long background task, and show it on the glasses; `0` turns it off |
 | `GROKCHAT_LATE_POLL_S` | `5` | poll interval during that late watch |
-| `REPLY_TIMEOUT_S` | `120` (`30` with grokchat) | how long to wait for the Bot |
-| `FALLBACK_TO_XAI` | `false` (`true` with grokchat) | ask plain Grok if the Bot is late or fails |
+| `REPLY_TIMEOUT_S` | `120` (`30` with grokchat) | how long to wait for the Bot or the Claude routine |
+| `FALLBACK_TO_XAI` | `false` (`true` with grokchat) | ask plain Grok if the Bot or the Claude routine is late or fails |
 | `STT_LANGUAGE` | `th` | Grok STT language code |
 | `STT_KEYTERMS` | empty | comma-separated words to bias STT (names, brands: `FrontRunnr,Even G2`); sent to Grok as `keyterm` and Paxa as `vocabulary` |
 | `LIVE_STT` | `grok` | live text while you talk: `grok` (default) or `mai` (MAI-Transcribe-2-Streaming through the Azure Speech SDK, **public preview, no SLA**; reuses `AZURE_SPEECH_KEY`). It takes the region from a regional endpoint like `https://southeastasia.api.cognitive.microsoft.com`, or set `AZURE_SPEECH_REGION`. No phrase list: `STT_KEYTERMS` is not used. On one 12 s Thai clip it was clean but misheard one phrase ("Cinema Land"), so compare on your voice with `score_stt.py` before switching |

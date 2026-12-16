@@ -1,4 +1,4 @@
-"""Hand the transcript to Grok Bot (or to the plain Grok model).
+"""Hand the transcript to Grok Bot, to a Claude Code routine, or to the plain Grok model.
 
 Grok Bot has no chat API. What it does have (docs.grok.com, "Routine triggers"):
 a routine can carry a webhook trigger. A POST with `Authorization: Bearer <key>`
@@ -7,6 +7,8 @@ A 200 only means "run started"; the answer is NOT in the HTTP response.
 
 So the reply comes back a different way: the routine's instruction tells the Bot
 to call the `reply_to_glasses` tool on this relay's MCP server (see mcp_reply.py).
+
+A Claude Code routine (BOT_MODE=claude) works the same way: its /fire endpoint only starts a run.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import logging
 import httpx
 
 from .config import Settings
+from .hub import Turn
 
 log = logging.getLogger("relay.bot")
 
@@ -47,6 +50,38 @@ async def send_to_grokbot(s: Settings, client: httpx.AsyncClient, msg_id: str, t
         # Docs: any non-200 means no run started (paused routine, wrong key, or hourly limit).
         raise BotError(f"Grok Bot webhook returned {r.status_code}: {r.text[:200]}")
     log.info("Grok Bot run started for %s", msg_id)
+
+
+def claude_text(msg_id: str, question: str, turns: list[Turn]) -> str:
+    """What the routine reads. Every run is a new session, so a follow-up question needs the earlier turns."""
+    lines = [f"msg_id: {msg_id}"]
+    for t in turns:
+        lines += [f"earlier question: {t.question}", f"earlier answer: {t.answer}"]
+    return "\n".join([*lines, f"question: {question}"])
+
+
+async def send_to_claude(s: Settings, client: httpx.AsyncClient, msg_id: str, text: str, turns: list[Turn]) -> None:
+    """Start one run of the Claude Code routine. Never retried: every accepted POST starts another run.
+
+    Raises BotError only when no run started. If the request went out but no response came back, a run may
+    have started, so this returns normally and the caller keeps waiting for the reply.
+    """
+    headers = {"Authorization": f"Bearer {s.claude_routine_token}", "anthropic-version": "2023-06-01"}
+    try:
+        r = await client.post(s.claude_routine_url, json={"text": claude_text(msg_id, text, turns)},
+                              headers=headers, timeout=20)
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.UnsupportedProtocol,
+            httpx.InvalidURL) as exc:
+        raise BotError(f"Claude routine unreachable: {exc}") from exc
+    except httpx.HTTPError as exc:
+        log.warning("No response from the Claude routine for %s (%r); a run may have started, still waiting",
+                    msg_id, exc)
+        return
+    if r.status_code == 429:
+        raise BotError("Claude routine: hourly limit reached, try again later")
+    if not r.is_success:
+        raise BotError(f"Claude routine returned {r.status_code}: {r.text[:200]}")
+    log.info("Claude run started for %s", msg_id)
 
 
 async def ask_xai(s: Settings, client: httpx.AsyncClient, text: str, system: str = SYSTEM_PROMPT,
