@@ -307,3 +307,8 @@ test('a follow-up or an error lights the screen again without a touch', () => {
   assert.equal(c.asleep, false)
   assert.equal(c.mode, 'error')
 })
+
+test('idle hint names the wake phrase when the wake word is on', () => {
+  assert.equal(new Conversation().hint(1, 'Hey Jarvis'), 'say Hey Jarvis · tap: talk · double tap: exit')
+  assert.equal(new Conversation().hint(1), 'tap: talk · double tap: exit')
+})

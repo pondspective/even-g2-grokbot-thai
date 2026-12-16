@@ -24,6 +24,10 @@
       button { background: #2d6cdf; border: 0; }
       #preview canvas { width: 100%; image-rendering: pixelated; border: 1px solid #333; background: #000; filter: sepia(1) hue-rotate(60deg) saturate(4); }
       #stt { font-size: 13px; margin: 0 0 12px; padding: 8px 10px; border: 1px solid #333; border-radius: 6px; background: #1c1c1c; color: #aaa; line-height: 1.5; }
+      #wake { font-size: 13px; margin: 0 0 12px; padding: 8px 10px; border: 1px solid #333; border-radius: 6px; background: #1c1c1c; color: #aaa; }
+      label.check { display: flex; align-items: center; gap: 8px; color: #eee; font-size: 15px; }
+      label.check input { width: 20px; height: 20px; padding: 0; }
+      .note { margin: -4px 0 0 28px; font-size: 12px; color: #888; }
       #stt b { color: #eee; font-weight: 600; }
       #stt .warn { color: #f0b429; }
       #log { font: 11px ui-monospace, monospace; white-space: pre-wrap; color: #8a8; max-height: 30vh; overflow: auto; }
@@ -35,6 +39,7 @@
       <button id="open-settings" type="button" aria-label="Settings" title="Settings">⚙</button>
     </header>
     <div id="stt">STT: connecting…</div>
+    <div id="wake">Wake word: …</div>
     <div id="preview"></div>
     <dialog id="settings-menu" aria-labelledby="settings-title">
     <h2 id="settings-title">Settings</h2>
@@ -53,6 +58,8 @@
           <option value="phone">Phone</option>
         </select>
       </label>
+      <label class="check"><input type="checkbox" name="wakeWord" /> Listen for wake word ("Hey Jarvis")</label>
+      <p class="note">Off: the mic only opens while you tap or hold. Saves glasses battery.</p>
       <div class="actions">
         <button type="button" id="close-settings" class="secondary">Cancel</button>
         <button type="submit">Save and restart</button>

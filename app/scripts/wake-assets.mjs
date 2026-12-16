@@ -1,7 +1,8 @@
-// Puts the wake word models, the voice activity model and the ONNX runtime's WASM files into
-// public/wake/, so Vite serves them in dev and copies them into dist/ (and the .ehpk) on build.
+// Puts the wake word models and the voice activity model into public/wake/, so Vite serves them in dev
+// and copies them into dist/ (and the .ehpk) on build. The ONNX runtime's WASM is bundled by Vite itself
+// (onnxruntime-web/wasm), so it is not copied here.
 // Runs before dev, build and test. Files already present with the right size are not fetched again.
-import { copyFile, mkdir, stat, writeFile } from 'node:fs/promises'
+import { mkdir, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -22,9 +23,6 @@ const MODELS = [
   },
 ]
 
-// The plain (non-JSEP) WASM build: CPU only, which is all the WebView needs.
-const ORT_FILES = ['ort-wasm-simd-threaded.wasm', 'ort-wasm-simd-threaded.mjs']
-
 async function size(path) {
   try { return (await stat(path)).size } catch { return -1 }
 }
@@ -40,18 +38,5 @@ async function fetchModel({ name, url, bytes }) {
   console.log(`wake-assets: fetched ${name} (${bytes} B)`)
 }
 
-async function copyOrt() {
-  const src = join(root, 'node_modules', 'onnxruntime-web', 'dist')
-  await mkdir(join(out, 'ort'), { recursive: true })
-  for (const f of ORT_FILES) {
-    const from = join(src, f)
-    const to = join(out, 'ort', f)
-    if ((await size(to)) === (await size(from))) continue
-    await copyFile(from, to)
-    console.log(`wake-assets: copied ${f}`)
-  }
-}
-
 await mkdir(out, { recursive: true })
 await Promise.all(MODELS.map(fetchModel))
-await copyOrt()

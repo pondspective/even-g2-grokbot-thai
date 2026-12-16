@@ -111,10 +111,9 @@ export class Trigger {
   }
 }
 
-/** One CPU thread (no cross-origin isolation in the WebView); WASM files bundled under ./wake/ort/. */
+/** One CPU thread: the WebView has no cross-origin isolation. Vite bundles the WASM file itself. */
 export function configureOrt(ort: Ort): void {
   ort.env.wasm.numThreads = 1
-  if (typeof window !== 'undefined') ort.env.wasm.wasmPaths = './wake/ort/'
 }
 
 function flat(rows: Float32Array[]): Float32Array {

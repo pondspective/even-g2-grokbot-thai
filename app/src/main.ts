@@ -32,6 +32,10 @@ import {
 import { RelayClient, type RelayMessage } from './relay'
 import { Conversation, type Reply } from './convo'
 import { LIMIT, createLink } from './link'
+import { HandsFree } from './handsfree'
+import { MicPolicy } from './micpolicy'
+import { FeaturePipeline, WAKE_LABEL, loadWakeModels } from './wake'
+import { Vad } from './vad'
 
 // Every bridge call (drawing, mic, storage, page, exit) goes through this: one at a time, time-limited.
 const link = createLink()
@@ -43,12 +47,14 @@ interface Settings {
   token: string
   display: DisplayMode
   mic: 'glasses' | 'phone'
+  wakeWord: boolean // keep the mic open and listen for "Hey Jarvis" while the app is showing
 }
 const DEFAULTS: Settings = {
   relayUrl: import.meta.env.VITE_RELAY_URL ?? '',
   token: import.meta.env.VITE_RELAY_TOKEN ?? '',
   display: (import.meta.env.VITE_DISPLAY_MODE as DisplayMode) ?? 'image',
   mic: 'glasses',
+  wakeWord: true,
 }
 const CFG_KEY = 'g2grok.settings'
 // The Dashboard widget (public/widget/manifest.json) reads the relay token from this key as a plain string.
@@ -210,8 +216,14 @@ async function main() {
   document.getElementById('preview')?.appendChild(canvas) // phone shows what the glasses show
 
   const convo = new Conversation()
-  let listening = false // the mic is open (convo.mode can already have moved on)
+  let listening = false // recording: audio goes to the relay (convo.mode can already have moved on)
   let listenStartedAt = 0
+  // Wake word: set once its models have loaded. While the mic is held, it stays open between
+  // recordings and start/stop only switch where the audio goes.
+  let handsFree: HandsFree | undefined
+  let micHeld = false
+  const micPolicy = new MicPolicy()
+  const micSource = settings.mic === 'phone' ? AudioInputSource.Phone : AudioInputSource.Glasses
 
   // Wrapped pages per reply text; a follow-up re-delivers a longer text, so key by text.
   const pageCache = new Map<string, string[][]>()
@@ -265,10 +277,13 @@ async function main() {
   function model(): { header: string; body: string; lines?: string[]; footer: string } {
     const shown = convo.shown
     const pages = shown ? pagesOf(shown.text) : []
+    const wake = handsFree ? WAKE_LABEL : undefined
     const status = {
       header: convo.statusLine(Date.now(), { connected: relay?.connected ?? false, pages: Math.max(1, pages.length) }),
-      footer: convo.hint(pages.length),
+      footer: convo.hint(pages.length, wake),
     }
+    // Text mode has no footer: the Ready line names the wake phrase instead.
+    if (wake && settings.display === 'text' && convo.mode === 'idle') status.header += ` · say ${wake}`
     switch (convo.mode) {
       case 'listening': return { ...status, body: convo.transcript || T.speakNow }
       case 'transcribing':
@@ -373,18 +388,20 @@ async function main() {
   }, 1000)
 
   // ---- mic
-  async function startListening() {
+  async function startListening(by: 'tap' | 'wake' = 'tap') {
     if (listening) return
     if (!relay?.connected) { convo.fail(T.offline); draw(); return }
     listenStartedAt = Date.now()
     convo.start(listenStartedAt)
     listening = true
+    handsFree?.recordingStarted(by === 'wake')
     draw()
     relay.sendJson({ type: 'start' })
-    const source = settings.mic === 'phone' ? AudioInputSource.Phone : AudioInputSource.Glasses
-    const ok = await link('mic on', LIMIT.mic, () => bridge.audioControl(true, source))
+    if (micHeld) return // already open for the wake word
+    const ok = await link('mic on', LIMIT.mic, () => bridge.audioControl(true, micSource))
       .catch(e => { log(`${e}`); return false })
     if (!ok) {
+      handsFree?.recordingEnded()
       listening = false
       // A timed-out "on" may still land later: make sure the mic ends up off.
       void link('mic off', LIMIT.mic, () => bridge.audioControl(false)).catch(e => log(`${e}`))
@@ -398,9 +415,11 @@ async function main() {
   async function stopListening(send = true) {
     if (!listening || stopping) return
     stopping = true
+    handsFree?.recordingEnded()
     // Close the mic first and keep forwarding until it is closed, so the last syllable is not cut off.
     // If closing times out, carry on as if it closed: better than staying stuck on REC.
-    await link('mic off', LIMIT.mic, () => bridge.audioControl(false)).catch(e => log(`${e}`))
+    // While the wake word holds the mic, it stays open and only the forwarding stops.
+    if (!micHeld) await link('mic off', LIMIT.mic, () => bridge.audioControl(false)).catch(e => log(`${e}`))
     listening = false
     stopping = false
     relay?.sendJson({ type: send ? 'stop' : 'cancel' })
@@ -428,11 +447,76 @@ async function main() {
     if (b !== lastBattery) { lastBattery = b; log(b) }
   })
 
+  // ---- wake word ("Hey Jarvis"), on-device. Off in settings: nothing here loads or runs.
+  const wakeEl = document.getElementById('wake')
+  const wakeStatus = (s: string) => { if (wakeEl) wakeEl.textContent = `Wake word: ${s}` }
+
+  /** Open or close the mic the wake word keeps open between recordings. */
+  async function holdMic(open: boolean) {
+    if (open) {
+      if (!handsFree || micHeld) return
+      micHeld = true // set first, so a recording starting meanwhile doesn't open the mic a second time
+      const ok = await link('mic on (wake word)', LIMIT.mic, () => bridge.audioControl(true, micSource))
+        .catch(e => { log(`${e}`); return false })
+      if (!ok) { micHeld = false; log('wake word: mic did not open') }
+      return
+    }
+    if (!micHeld) return
+    micHeld = false
+    if (listening) return // the recording's own stop closes it
+    await link('mic off (wake word)', LIMIT.mic, () => bridge.audioControl(false)).catch(e => log(`${e}`))
+  }
+
+  async function startHandsFree() {
+    wakeStatus('loading…')
+    try {
+      const ort = await import('onnxruntime-web/wasm')
+      const [models, vad] = await Promise.all([loadWakeModels('./wake/', ort), Vad.load('./wake/silero_vad.onnx', ort)])
+      const spot = new FeaturePipeline(models)
+      let lastScore = 0
+      handsFree = new HandsFree({
+        score: async c => (lastScore = await spot.push(c)),
+        speech: c => vad.prob(c),
+        resetSpotter: () => spot.reset(),
+        resetSpeech: () => vad.reset(),
+        onWake: () => {
+          log(`wake word heard (score ${lastScore.toFixed(2)})`)
+          convo.wake(Date.now()) // lights a dark reply screen, like press and hold
+          void startListening('wake')
+        },
+        onEnd: send => {
+          log(send ? 'wake recording: you stopped talking, sending' : 'wake recording: nothing said, cancelled')
+          void stopListening(send)
+        },
+        onError: e => {
+          log(`wake word stopped: ${e}`)
+          wakeStatus(`failed: ${e}`)
+          handsFree = undefined
+          void holdMic(false)
+          draw()
+        },
+        now: () => Date.now(),
+      })
+      wakeStatus(`listening for "${WAKE_LABEL}"`)
+      draw()
+      await holdMic(true)
+    } catch (e) {
+      log(`wake word failed to load: ${e}`)
+      wakeStatus(`failed: ${e}`)
+    }
+  }
+
+  if (!settings.wakeWord) wakeStatus('off')
+  else if (!pageOk) wakeStatus('off (no glasses page)')
+  else void startHandsFree()
+  window.addEventListener('pagehide', () => { if (micHeld) void bridge.audioControl(false) })
+
   // ---- input
   let lastEventAt = Date.now()
   bridge.onEvenHubEvent(event => {
     if (event.audioEvent) {
       if (listening) relay?.sendAudio(event.audioEvent.audioPcm)
+      handsFree?.audio(event.audioEvent.audioPcm, listening)
       return
     }
     // Every non-audio event with the time since the previous one: shows what the glasses send
@@ -443,10 +527,15 @@ async function main() {
     lastEventAt = now
     // Opening the menu: FOREGROUND_ENTER -> menuItemClickEvent (if an item is picked) -> FOREGROUND_EXIT.
     if (event.menuItemClickEvent) {
+      micPolicy.menuClicked(now)
       if (event.menuItemClickEvent.itemID === MENU_BACK_ID) cancelOrBack('menu')
       return
     }
     const type = inputType(event)
+    if (handsFree && type !== undefined) {
+      const mic = micPolicy.event(type, now)
+      if (mic) void holdMic(mic === 'open')
+    }
     // Every touch restarts the 60 s. While the screen is dark, a tap, swipe or double tap only brings
     // the reply back. Press and hold is deliberate, so it wakes and starts talking. Opening the menu wakes too.
     const touch = type === OsEventTypeList.CLICK_EVENT || type === OsEventTypeList.DOUBLE_CLICK_EVENT
@@ -517,6 +606,8 @@ function bindSettingsForm(bridge: EvenAppBridge, s: Settings) {
   field('token').value = s.token
   field('display').value = s.display
   field('mic').value = s.mic
+  const wakeBox = form.elements.namedItem('wakeWord') as HTMLInputElement
+  wakeBox.checked = s.wakeWord
   const dlg = document.getElementById('settings-menu') as HTMLDialogElement | null
   document.getElementById('open-settings')?.addEventListener('click', openSettings)
   document.getElementById('close-settings')?.addEventListener('click', () => dlg?.close())
@@ -527,6 +618,7 @@ function bindSettingsForm(bridge: EvenAppBridge, s: Settings) {
       token: field('token').value.trim(),
       display: field('display').value as DisplayMode,
       mic: field('mic').value as Settings['mic'],
+      wakeWord: wakeBox.checked,
     }
     const saved = await link('save settings', LIMIT.storage, () => bridge.setLocalStorage(CFG_KEY, JSON.stringify(next)))
       .catch(e => { console.warn('[g2grok]', `${e}`); return false })
