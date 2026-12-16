@@ -421,12 +421,26 @@ async function main() {
     draw()
   }
 
+  // ---- diagnostics: glasses battery, to measure what the always-open mic costs
+  let lastBattery = ''
+  bridge.onDeviceStatusChanged(s => {
+    const b = `battery ${s.batteryLevel ?? '?'}% wearing=${s.isWearing ?? '?'}`
+    if (b !== lastBattery) { lastBattery = b; log(b) }
+  })
+
   // ---- input
+  let lastEventAt = Date.now()
   bridge.onEvenHubEvent(event => {
     if (event.audioEvent) {
       if (listening) relay?.sendAudio(event.audioEvent.audioPcm)
       return
     }
+    // Every non-audio event with the time since the previous one: shows what the glasses send
+    // around the system menu, leaving the app and display idle (decides when the wake word mic closes).
+    const now = Date.now()
+    const t = inputType(event)
+    log(`evt ${t === undefined ? 'none' : OsEventTypeList[t] ?? t}${event.menuItemClickEvent ? ` menu-click ${event.menuItemClickEvent.itemID}` : ''} +${now - lastEventAt}ms`)
+    lastEventAt = now
     // Opening the menu: FOREGROUND_ENTER -> menuItemClickEvent (if an item is picked) -> FOREGROUND_EXIT.
     if (event.menuItemClickEvent) {
       if (event.menuItemClickEvent.itemID === MENU_BACK_ID) cancelOrBack('menu')
