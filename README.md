@@ -195,7 +195,13 @@ Key setup:
 
 ### Claude: Duet messages and routine answers
 Two separate things. **Duet messages** work in every `BOT_MODE`, so Grok can keep answering while Duet sends you text.
-**Routine answers** (`BOT_MODE=claude`) send your spoken question to a Claude Code routine instead of Grok Bot.
+**Routine answers** send your spoken question to a Claude Code routine instead of Grok Bot.
+
+**Pick who answers on the phone.** The home page has an "Answered by" menu: Relay default, Grok Bot chat, Claude,
+Grok Bot routine or Plain Grok. The pick applies from your next question, with no redeploy, and is saved on the phone.
+`BOT_MODE` is only the default. `cloudrun.sh` attaches the keys of every bot whose secrets exist (Grok Bot chat also needs
+`GROKBOT_NAME`), and the menu marks a bot the relay has no keys for as "not set up". Picking one of those uses the default.
+A picked bot that is not `BOT_MODE` waits its own default time (30 s for Grok Bot chat, 120 s for a routine).
 
 1. **Make a token** for Claude and redeploy (any mode). `cloudrun.sh` attaches the secret when it exists.
    ```bash
@@ -274,7 +280,7 @@ npm run dev && npm run sim          # Even Hub simulator; automation API on :989
 |---|---|---|
 | `RELAY_APP_TOKEN` | required | token the glasses app sends |
 | `XAI_API_KEY` | required | xAI key for STT (and plain Grok) |
-| `BOT_MODE` | `grokbot` | `grokbot`, `grokchat`, `claude` or `xai` (see "Grok Bot chat mode" and "Claude" above) |
+| `BOT_MODE` | `grokbot` | `grokbot`, `grokchat`, `claude` or `xai` (see "Grok Bot chat mode" and "Claude" above). The default bot: the phone can pick any other bot whose keys are set |
 | `MCP_TOKEN` | required for grokbot | Bearer Grok Bot uses on `/mcp` and `/reply`. `/mcp` also takes `CLAUDE_MCP_TOKEN` |
 | `GROKBOT_WEBHOOK_URL` / `_KEY` | required for grokbot | from the routine's Webhook section |
 | `CURSOR_API_KEY` | required for grokchat | Cursor User API key, used for the Grok Bot chat calls |
@@ -287,7 +293,7 @@ npm run dev && npm run sim          # Even Hub simulator; automation API on :989
 | `GROKCHAT_FOLLOWUP_MAX_S` | `60` | longest time to keep watching for follow-up messages after the first reply |
 | `GROKCHAT_LATE_MAX_S` | `1800` | after that window, keep watching (slower) this long for a reply to a long background task, and show it on the glasses; `0` turns it off |
 | `GROKCHAT_LATE_POLL_S` | `5` | poll interval during that late watch |
-| `REPLY_TIMEOUT_S` | `120` (`30` with grokchat) | how long to wait for the Bot or the Claude routine |
+| `REPLY_TIMEOUT_S` | `120` (`30` with grokchat) | how long to wait for the `BOT_MODE` bot. A bot picked on the phone waits 30 s (grokchat) or 120 s (routines) |
 | `FALLBACK_TO_XAI` | `false` (`true` with grokchat) | ask plain Grok if the Bot or the Claude routine is late or fails |
 | `STT_LANGUAGE` | `th` | Grok STT language code |
 | `STT_KEYTERMS` | empty | comma-separated words to bias STT (names, brands: `FrontRunnr,Even G2`); sent to Grok as `keyterm` and Paxa as `vocabulary` |

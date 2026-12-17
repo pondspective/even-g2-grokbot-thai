@@ -69,12 +69,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     if missing:
         raise RuntimeError(f"Missing settings: {', '.join(missing)}")
 
-    bot_name = "Claude" if s.bot_mode == "claude" else "Grok Bot"
-    # "... has not answered yet, look in the Bot's chat / in Claude Code"
-    no_reply = f"{bot_name} ยังไม่ตอบ " + ("ดูใน Claude Code" if s.bot_mode == "claude" else "ดูในแชทของ Bot")
+    def no_reply(bot: str) -> str:
+        # "... has not answered yet, look in the Bot's chat / in Claude Code"
+        if bot == "claude":
+            return "Claude ยังไม่ตอบ ดูใน Claude Code"
+        return "Grok Bot ยังไม่ตอบ ดูในแชทของ Bot"
+
+    asked_bot: dict[str, str] = {}  # msg_id -> bot, so a second reply to the same question is labelled right
     hub = Hub()
     http = httpx.AsyncClient()
-    chat = GrokChat(s, http) if s.bot_mode == "grokchat" else None
+    chat = GrokChat(s, http) if s.bot_ready("grokchat") else None
     usage = widget.Usage()
     summaries = widget.Summaries(
         lambda text: bot.ask_xai(s, http, text, system=widget.SUMMARY_PROMPT, max_tokens=120)
@@ -102,7 +106,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         text = (text or "").strip()[:MAX_REPLY_CHARS]
         if not text:
             return "Empty text: nothing was shown."
-        delivered = await hub.deliver(msg_id, text, via="claude" if s.bot_mode == "claude" else "grokbot")
+        via = "claude" if asked_bot.get(msg_id, s.bot_mode) == "claude" else "grokbot"
+        delivered = await hub.deliver(msg_id, text, via=via)
         return SHOWN if delivered else OFFLINE
 
     @mcp.tool(
@@ -212,17 +217,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         hub.add(sid, send)
         await send({"type": "ready", "bot_mode": s.bot_mode, "final_stt": s.final_stt, "live_stt": s.live_stt,
-                         "engines": {n: s.keyed(n) for n in ("mai", "paxa", "gpt")}})
+                         "engines": {n: s.keyed(n) for n in ("mai", "paxa", "gpt")}, "bots": s.bots()})
         await hub.flush(send)
         stt: SttSession | MaiLiveSession | None = None
         engine_pick: str | None = None  # final-pass engine chosen on the phone's settings page, per utterance
+        bot_pick: str | None = None  # bot chosen on the phone, per utterance (None = BOT_MODE)
         utt_pcm: bytearray | None = None  # whole utterance, for the Paxa pass and recordings
 
         async def on_text(text: str) -> None:
             await send({"type": "partial", "text": text})
 
         async def finish_utterance() -> None:
-            nonlocal stt, utt_pcm, engine_pick
+            nonlocal stt, utt_pcm, engine_pick, bot_pick
             session, stt = stt, None
             pcm, utt_pcm = utt_pcm, None
             if session is None and not pcm:
@@ -236,7 +242,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if grok_text:
                 await send({"type": "partial", "text": grok_text})
             # The Paxa call takes a moment; run it outside the receive loop.
-            asyncio.create_task(finalize(sid, grok_text, grok_error, bytes(pcm or b""), engine_pick))
+            asyncio.create_task(finalize(sid, grok_text, grok_error, bytes(pcm or b""), engine_pick, bot_pick))
 
         try:
             while True:
@@ -265,6 +271,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     utt_pcm = bytearray()
                     pick = data.get("final_stt")
                     engine_pick = pick if isinstance(pick, str) and pick in ("mai", "paxa", "gpt", "grok") else None
+                    bot_pick = data.get("bot") if isinstance(data.get("bot"), str) else None
                     stt = MaiLiveSession(s, on_text) if s.live_stt == "mai" else SttSession(s, on_text)
                     try:
                         await stt.open()
@@ -293,7 +300,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await stt.close()
             hub.remove(sid)
 
-    async def finalize(sid: str, grok_text: str, grok_error: str, pcm: bytes, pick: str | None = None) -> None:
+    async def finalize(sid: str, grok_text: str, grok_error: str, pcm: bytes, pick: str | None = None,
+                       bot_pick: str | None = None) -> None:
         """Pick the final transcript (MAI on the whole clip, then Paxa, else Grok) and hand it to the bot."""
         text, engine, final_text, final_error = grok_text, "grok", "", ""
         engine_used, errors = "", {}
@@ -333,22 +341,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await notify(sid, {"type": "error", "message": grok_error or final_error} if (grok_error or final_error)
                          else {"type": "status", "text": "ไม่ได้ยินเสียงพูด"})  # "Heard nothing"
             return
-        await notify(sid, {"type": "sent", "msg_id": msg_id, "text": text, "stt": engine})
+        bot_name = s.bot_for(bot_pick)
+        if bot_pick and bot_pick != bot_name:
+            log.warning("Bot %r picked on the phone is not set up on this relay; using %s", bot_pick, bot_name)
+        await notify(sid, {"type": "sent", "msg_id": msg_id, "text": text, "stt": engine, "bot": bot_name})
         usage.add_chat()
-        await route_to_bot(sid, msg_id, text)
+        await route_to_bot(sid, msg_id, text, bot_name)
 
-    async def route_to_bot(sid: str, msg_id: str, text: str) -> None:
-        p = Pending(msg_id=msg_id, text=text, session_id=sid)
+    async def route_to_bot(sid: str, msg_id: str, text: str, bot_name: str) -> None:
+        p = Pending(msg_id=msg_id, text=text, session_id=sid, bot=bot_name)
         hub.track(p)
+        asked_bot[msg_id] = bot_name
+        for old in list(asked_bot)[:-50]:
+            del asked_bot[old]
         try:
-            if s.bot_mode == "xai":
+            if bot_name == "xai":
                 answer = await bot.ask_xai(s, http, text)
                 await hub.deliver(msg_id, answer, via="xai")
                 return
-            if chat is not None:
+            if bot_name == "grokchat" and chat is not None:
                 p.timeout_task = asyncio.create_task(grokchat_turn(p, chat))
                 return
-            if s.bot_mode == "claude":
+            if bot_name == "claude":
                 turns = hub.recent_turns()
                 hub.remember(msg_id, text)
                 await bot.send_to_claude(s, http, msg_id, text, turns)
@@ -358,7 +372,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except bot.BotError as exc:
             hub.pending.pop(msg_id, None)
             log.error("%s", exc)
-            if s.fallback_to_xai and s.bot_mode in ("grokbot", "grokchat", "claude"):
+            if s.fallback_to_xai and bot_name in ("grokbot", "grokchat", "claude"):
                 await fallback(p, reason=str(exc))
             else:
                 await notify(sid, {"type": "error", "message": str(exc)})
@@ -374,16 +388,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     async def _grokchat_turn(p: Pending, chat: GrokChat, gen, started: float) -> None:
         try:
-            answer = await asyncio.wait_for(gen.__anext__(), s.reply_timeout_s)
+            answer = await asyncio.wait_for(gen.__anext__(), s.reply_timeout_for("grokchat"))
         except asyncio.TimeoutError:
             if p.msg_id not in hub.pending:
                 return
-            log.warning("Grok Bot chat gave no reply for %s within %.1fs", p.msg_id, s.reply_timeout_s)
+            log.warning("Grok Bot chat gave no reply for %s within %.1fs", p.msg_id, s.reply_timeout_for("grokchat"))
             if s.fallback_to_xai:
                 await fallback(p, reason="timeout")
             else:
                 hub.pending.pop(p.msg_id, None)
-                await notify(p.session_id, {"type": "status", "text": no_reply})
+                await notify(p.session_id, {"type": "status", "text": no_reply(p.bot)})
             return
         except bot.BotError as exc:
             log.error("%s", exc)
@@ -416,24 +430,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             async for more in gen:
                 combined = f"{combined}\n\n{more}"
-                hub.track(Pending(msg_id=p.msg_id, text=p.text, session_id=p.session_id))
+                hub.track(Pending(msg_id=p.msg_id, text=p.text, session_id=p.session_id, bot=p.bot))
                 await hub.deliver(p.msg_id, combined.strip()[:MAX_REPLY_CHARS], via="grokchat")
         except Exception:  # noqa: BLE001 - the first answer is already shown
             log.exception("Grok Bot chat follow-up failed for %s", p.msg_id)
 
     async def reply_timeout(p: Pending) -> None:
-        await asyncio.sleep(s.reply_timeout_s)
+        await asyncio.sleep(s.reply_timeout_for(p.bot))
         if p.msg_id not in hub.pending:
             return  # answered in time
         if s.fallback_to_xai:
             await fallback(p, reason="timeout")
         else:
             hub.pending.pop(p.msg_id, None)
-            await notify(p.session_id, {"type": "status", "text": no_reply})
+            await notify(p.session_id, {"type": "status", "text": no_reply(p.bot)})
 
     async def fallback(p: Pending, reason: str) -> None:
         log.info("Falling back to plain Grok for %s (%s)", p.msg_id, reason)
-        hub.track(Pending(msg_id=p.msg_id, text=p.text, session_id=p.session_id))
+        hub.track(Pending(msg_id=p.msg_id, text=p.text, session_id=p.session_id, bot=p.bot))
         try:
             answer = await bot.ask_xai(s, http, p.text)
             await hub.deliver(p.msg_id, answer, via="xai-fallback")

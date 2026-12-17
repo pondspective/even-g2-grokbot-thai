@@ -3,9 +3,11 @@
 # Usage:  PROJECT=my-gcp-project ./deploy/cloudrun.sh
 # Needs:  gcloud logged in, and these secrets in Secret Manager:
 #         xai-api-key, relay-app-token, mcp-token            (always)
-#         grokbot-webhook-url, grokbot-webhook-key           (only for BOT_MODE=grokbot)
-#         cursor-api-key (only for BOT_MODE=grokchat; also needs GROKBOT_NAME=<exact bot name>)
-#         claude-routine-url, claude-routine-token, claude-mcp-token   (only for BOT_MODE=claude)
+#         grokbot-webhook-url, grokbot-webhook-key           (BOT_MODE=grokbot)
+#         cursor-api-key (BOT_MODE=grokchat; also needs GROKBOT_NAME=<exact bot name>)
+#         claude-routine-url, claude-routine-token, claude-mcp-token   (BOT_MODE=claude)
+#         Bots other than BOT_MODE get their secrets attached when they exist, so the phone can pick them
+#         (grokchat also needs GROKBOT_NAME). BOT_MODE is the default when the phone picks none.
 #         claude-mcp-token                                   (any other mode, optional: attached when it exists, so Claude Duet can call show_on_glasses)
 #         azure-speech-key                                   (only for FINAL_STT=mai, the default)
 #         paxa-api-key                                       (FINAL_STT=paxa, or optional 2nd choice behind MAI)
@@ -68,6 +70,25 @@ elif gcloud secrets describe claude-mcp-token --project "$PROJECT" >/dev/null 2>
   SECRETS="$SECRETS,CLAUDE_MCP_TOKEN=claude-mcp-token:latest"
 fi
 
+# Bots picked on the phone: attach each one's keys whose secrets exist (BOT_MODE's were attached above).
+has_secret() { gcloud secrets describe "$1" --project "$PROJECT" >/dev/null 2>&1; }
+case "$SECRETS" in *GROKBOT_WEBHOOK_URL=*) ;; *)
+  if has_secret grokbot-webhook-url && has_secret grokbot-webhook-key; then
+    SECRETS="$SECRETS,GROKBOT_WEBHOOK_URL=grokbot-webhook-url:latest,GROKBOT_WEBHOOK_KEY=grokbot-webhook-key:latest"
+  fi ;;
+esac
+case "$SECRETS" in *CURSOR_API_KEY=*) ;; *)
+  if [ -n "${GROKBOT_NAME:-}" ] && has_secret cursor-api-key; then
+    SECRETS="$SECRETS,CURSOR_API_KEY=cursor-api-key:latest"
+    EXTRA_ENV="$EXTRA_ENV,GROKBOT_NAME=$GROKBOT_NAME"
+  fi ;;
+esac
+case "$SECRETS" in *CLAUDE_ROUTINE_URL=*) ;; *)
+  if has_secret claude-routine-url && has_secret claude-routine-token; then
+    SECRETS="$SECRETS,CLAUDE_ROUTINE_URL=claude-routine-url:latest,CLAUDE_ROUTINE_TOKEN=claude-routine-token:latest"
+  fi ;;
+esac
+
 # Engines picked on the phone's settings page need their keys on the relay: attach each key whose secret exists.
 case "$SECRETS" in *PAXA_API_KEY=*) ;; *)
   gcloud secrets describe paxa-api-key --project "$PROJECT" >/dev/null 2>&1 && SECRETS="$SECRETS,PAXA_API_KEY=paxa-api-key:latest" ;;
@@ -94,4 +115,5 @@ echo
 echo "Relay:          $URL/healthz"
 echo "Glasses app:    ${URL/https:/wss:}/ws"
 echo "Grok Bot MCP:   $URL/mcp   (header  Authorization: Bearer <MCP_TOKEN>)"
+echo "Bots:           BOT_MODE=$BOT_MODE is the default; the phone lists the others it can pick"
 echo "Claude MCP:     $URL/mcp   (same URL; sign-in method API key = CLAUDE_MCP_TOKEN)"

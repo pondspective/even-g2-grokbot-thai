@@ -16,6 +16,12 @@ def _poll_s(raw: str) -> float:
     return value if value > 0 else 0.2
 
 
+# Bots a question can go to, in the order the phone lists them. BOT_MODE is the default; the phone can pick another.
+BOTS = ("grokchat", "claude", "grokbot", "xai")
+# Reply timeout for a bot picked on the phone that is not BOT_MODE (REPLY_TIMEOUT_S is set for BOT_MODE).
+BOT_TIMEOUT_S = {"grokchat": 30.0, "claude": 120.0, "grokbot": 120.0}
+
+
 @dataclass(frozen=True)
 class Settings:
     # Shared secret the glasses app sends as ?token=... (a WebView WebSocket cannot set headers).
@@ -119,6 +125,27 @@ class Settings:
             "paxa": self.paxa_api_key,
             "gpt": self.openai_api_key,
         }.get(name))
+
+    def bot_ready(self, name: str) -> bool:
+        """Whether this relay has the keys to send a question to that bot."""
+        return bool({
+            "grokchat": self.cursor_api_key and self.grokbot_name,
+            "claude": self.claude_routine_url and self.claude_routine_token and self.claude_mcp_token,
+            "grokbot": self.mcp_token and self.grokbot_webhook_url and self.grokbot_webhook_key,
+            "xai": self.xai_api_key,
+        }.get(name))
+
+    def bots(self) -> dict[str, bool]:
+        """Every bot and whether it can be picked on the phone (sent in the ready message)."""
+        return {name: self.bot_ready(name) for name in BOTS}
+
+    def bot_for(self, pick: str | None = None) -> str:
+        """The bot for one question: the phone's pick when this relay has its keys, else BOT_MODE."""
+        return pick if pick in BOTS and self.bot_ready(pick) else self.bot_mode
+
+    def reply_timeout_for(self, bot: str) -> float:
+        """REPLY_TIMEOUT_S is set for BOT_MODE; a bot picked on the phone keeps its own default."""
+        return self.reply_timeout_s if bot == self.bot_mode else BOT_TIMEOUT_S.get(bot, self.reply_timeout_s)
 
     def final_chain_for(self, pick: str | None = None) -> list[str]:
         """Engines to try on the whole clip, in order. `pick` is the phone's choice (mai, paxa, gpt, grok);

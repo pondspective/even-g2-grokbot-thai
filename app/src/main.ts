@@ -33,6 +33,7 @@ import { RelayClient, type RelayMessage } from './relay'
 import { Conversation, replyBody, type Reply } from './convo'
 import { parseHistory, serializeHistory } from './history'
 import { LIMIT, createLink } from './link'
+import { type BotPick, type Bots, botName, botOptions, effectiveBot, startMessage } from './bots'
 
 // Every bridge call (drawing, mic, storage, page, exit) goes through this: one at a time, time-limited.
 const link = createLink()
@@ -45,6 +46,7 @@ interface Settings {
   display: DisplayMode
   mic: 'glasses' | 'phone'
   stt: '' | 'mai' | 'paxa' | 'gpt' | 'grok' // final-pass engine; '' = relay default
+  bot: BotPick // who answers; '' = relay default (BOT_MODE)
 }
 const DEFAULTS: Settings = {
   relayUrl: import.meta.env.VITE_RELAY_URL ?? '',
@@ -52,6 +54,7 @@ const DEFAULTS: Settings = {
   display: (import.meta.env.VITE_DISPLAY_MODE as DisplayMode) ?? 'image',
   mic: 'glasses',
   stt: '',
+  bot: '',
 }
 const CFG_KEY = 'g2grok.settings'
 const HISTORY_KEY = 'g2grok.history'
@@ -197,6 +200,46 @@ function sttIndicator() {
   }
 }
 
+// ---------------------------------------------------------------- bot picker (phone page)
+/** Home-page dropdown for who answers: applies to the next question, no restart. */
+function botPicker(bridge: EvenAppBridge, s: Settings) {
+  const sel = document.getElementById('bot-select') as HTMLSelectElement | null
+  const el = document.getElementById('bot')
+  let bots: Bots | undefined // from the relay's ready message; undefined = not connected yet, or an older relay
+  let relayDefault: string | undefined
+  let lastUsed: string | undefined
+  const render = () => {
+    if (sel) {
+      sel.replaceChildren(...botOptions(bots, relayDefault).map(o => {
+        const opt = document.createElement('option')
+        opt.value = o.value
+        opt.textContent = o.label
+        opt.disabled = o.disabled && o.value !== s.bot // keep the saved pick visible even when the relay lacks it
+        return opt
+      }))
+      sel.value = s.bot
+    }
+    if (!el) return
+    if (!relayDefault) { el.textContent = 'Bot: ยังไม่เชื่อมต่อ relay'; return }
+    const next = effectiveBot(s.bot, bots, relayDefault)
+    // "<bot> is not set up on the relay, using <default>"
+    const warn = s.bot && next !== s.bot ? ` <span class="warn">(${botName(s.bot)} ยังไม่ได้ตั้งค่าบน relay ใช้ค่าเริ่มต้นแทน)</span>` : ''
+    const used = lastUsed ? ` · ครั้งล่าสุด: <b>${botName(lastUsed)}</b>` : ''
+    el.innerHTML = `ตอบโดย: <b>${botName(next)}</b>${warn}${used}`
+  }
+  sel?.addEventListener('change', async () => {
+    s.bot = sel.value as BotPick
+    render()
+    const ok = await link('save settings', LIMIT.storage, () => bridge.setLocalStorage(CFG_KEY, JSON.stringify(s))).catch(() => false)
+    if (!ok) console.warn('[g2grok] could not save the bot choice')
+  })
+  render()
+  return {
+    ready(list: Bots | undefined, mode: string) { bots = list; relayDefault = mode; render() },
+    used(bot?: string) { if (bot) { lastUsed = bot; render() } },
+  }
+}
+
 // ---------------------------------------------------------------- app
 async function main() {
   const log = phoneLog()
@@ -206,6 +249,7 @@ async function main() {
   const settings = await loadSettings(bridge)
   bindSettingsForm(bridge, settings)
   bindSttPicker(bridge, settings, sttInfo)
+  const botInfo = botPicker(bridge, settings)
   // Nothing to connect to yet: show the settings menu instead of a bare page.
   if (!settings.relayUrl || !settings.token) openSettings()
   // Also covers a token that came from VITE_RELAY_TOKEN and was never saved through the form.
@@ -348,6 +392,7 @@ async function main() {
     switch (m.type) {
       case 'ready':
         sttInfo.ready(m.final_stt, m.live_stt)
+        botInfo.ready(m.bots, m.bot_mode)
         break
       case 'partial':
         convo.partial(m.text)
@@ -355,6 +400,7 @@ async function main() {
         break
       case 'sent':
         sttInfo.used(m.stt ?? 'grok')
+        botInfo.used(m.bot)
         convo.sent(m.msg_id, m.text) // final text (MAI's whole-clip pass, Paxa as 2nd choice)
         log(`sent (${m.stt ?? 'grok'}): ${m.text}`)
         draw()
@@ -400,7 +446,7 @@ async function main() {
     convo.start(listenStartedAt)
     listening = true
     draw()
-    relay.sendJson(settings.stt ? { type: 'start', final_stt: settings.stt } : { type: 'start' })
+    relay.sendJson(startMessage(settings.stt, settings.bot))
     const source = settings.mic === 'phone' ? AudioInputSource.Phone : AudioInputSource.Glasses
     const ok = await link('mic on', LIMIT.mic, () => bridge.audioControl(true, source))
       .catch(e => { log(`${e}`); return false })
@@ -548,6 +594,7 @@ function bindSettingsForm(bridge: EvenAppBridge, s: Settings) {
       display: field('display').value as DisplayMode,
       mic: field('mic').value as Settings['mic'],
       stt: s.stt, // picked on the home page, not in this dialog
+      bot: s.bot, // same
     }
     const saved = await link('save settings', LIMIT.storage, () => bridge.setLocalStorage(CFG_KEY, JSON.stringify(next)))
       .catch(e => { console.warn('[g2grok]', `${e}`); return false })

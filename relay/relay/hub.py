@@ -25,6 +25,7 @@ class Pending:
     msg_id: str
     text: str
     session_id: str
+    bot: str = ""  # where the question went (grokchat, claude, grokbot, xai)
     created: float = field(default_factory=time.time)
     timeout_task: asyncio.Task | None = None
 
