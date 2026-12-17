@@ -285,7 +285,7 @@ npm run dev && npm run sim          # Even Hub simulator; automation API on :989
 | `GROKBOT_WEBHOOK_URL` / `_KEY` | required for grokbot | from the routine's Webhook section |
 | `CURSOR_API_KEY` | required for grokchat | Cursor User API key, used for the Grok Bot chat calls |
 | `GROKBOT_NAME` | required for grokchat | exact name of your Grok Bot |
-| `CLAUDE_ROUTINE_URL` / `_TOKEN` | required for claude | Fire URL and token from the routine's API trigger |
+| `CLAUDE_ROUTINE_URL` / `_TOKEN` | required for claude | Fire URL and token from the routine's API trigger. The token can also be set as `CLAUDE_ROUTINE_API_KEY` |
 | `CLAUDE_MCP_TOKEN` | required for claude, optional elsewhere | Bearer Claude (the routine, or Duet) uses on `/mcp` only. Without it Duet can't connect |
 | `GROKCHAT_PREFIX` | `[แว่น G2 · ตอบสั้น ≤300 ตัวอักษร ไม่ใช้ markdown] ` | text added before each transcript sent to the Bot (asks for a short, plain answer) |
 | `GROKCHAT_POLL_S` | `1` | seconds between checks for the Bot's reply |

@@ -136,3 +136,11 @@ async def test_timeout_wording_names_the_picked_bot(monkeypatch):
             while seen[-1].get("text") in ("listening", "finalizing"):
                 seen += await recv_until(ws, "status", timeout=5)
     assert "Claude" in seen[-1]["text"] and "Grok Bot" not in seen[-1]["text"]
+
+
+def test_claude_routine_token_also_read_from_claude_routine_api_key(monkeypatch):
+    set_env(monkeypatch, BOT_MODE="xai", CLAUDE_ROUTINE_URL="u", CLAUDE_MCP_TOKEN="c")
+    monkeypatch.setenv("CLAUDE_ROUTINE_API_KEY", "from-alias")
+    assert Settings().claude_routine_token == "from-alias"
+    monkeypatch.setenv("CLAUDE_ROUTINE_TOKEN", "from-main-name")
+    assert Settings().claude_routine_token == "from-main-name"  # the documented name wins

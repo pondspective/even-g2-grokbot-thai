@@ -81,7 +81,9 @@ class Settings:
     grokbot_webhook_key: str = field(default_factory=lambda: _env("GROKBOT_WEBHOOK_KEY"))
     # BOT_MODE=claude: the routine's API trigger (claude.ai/code/routines). The token can only start that routine.
     claude_routine_url: str = field(default_factory=lambda: _env("CLAUDE_ROUTINE_URL"))
-    claude_routine_token: str = field(default_factory=lambda: _env("CLAUDE_ROUTINE_TOKEN"))
+    claude_routine_token: str = field(
+        default_factory=lambda: _env("CLAUDE_ROUTINE_TOKEN") or _env("CLAUDE_ROUTINE_API_KEY")
+    )
     # Bearer token Claude (the routine, or Claude Duet) sends to /mcp, separate from Grok Bot's MCP_TOKEN so either
     # can be cut off alone. Optional outside BOT_MODE=claude. Not accepted on POST /reply.
     claude_mcp_token: str = field(default_factory=lambda: _env("CLAUDE_MCP_TOKEN"))
