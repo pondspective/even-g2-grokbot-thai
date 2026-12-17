@@ -39,7 +39,7 @@ from . import azure_mai, bot, openai_stt, paxa, widget
 from .grokchat import GrokChat
 from .mai_live import MaiLiveSession
 from .config import Settings
-from .hub import Hub, Pending
+from .hub import HISTORY_MAX, Hub, Pending, format_history
 from .stt import SttError, SttSession
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -90,7 +90,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         instructions=(
             "Delivers answers to Pond's Even G2 smart glasses. When a run gives you a msg_id, "
             "answer the question, then call reply_to_glasses with that msg_id and your answer. "
-            "To send something that is not an answer to a msg_id, call show_on_glasses."
+            "To send something that is not an answer to a msg_id, call show_on_glasses. "
+            "To see what Pond recently asked on the glasses and the answers shown, call glasses_history."
         ),
     )
 
@@ -125,6 +126,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         message = f"[Duet] {text}"[:MAX_REPLY_CHARS]  # so it is not mistaken for an answer
         delivered = await hub.deliver(f"duet-{uuid.uuid4().hex[:12]}", message, via="duet")
         return SHOWN if delivered else OFFLINE
+
+    @mcp.tool(
+        name="glasses_history",
+        description=(
+            "Read what Pond recently asked on the Even G2 glasses (by voice, transcribed from Thai), which bot "
+            "answered, and the answer shown, oldest first. Read only. The relay keeps the last "
+            f"{HISTORY_MAX} in memory and loses them when it restarts or goes idle, so an empty list "
+            "does not mean nothing was asked. `limit` returns only the newest few."
+        ),
+    )
+    async def glasses_history(limit: int = HISTORY_MAX) -> str:
+        return format_history(hub.history(limit), time.time())
 
     security = (
         TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=list(s.mcp_allowed_hosts))
@@ -352,6 +365,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         p = Pending(msg_id=msg_id, text=text, session_id=sid, bot=bot_name)
         hub.track(p)
         asked_bot[msg_id] = bot_name
+        hub.log_question(msg_id, text, bot_name)
         for old in list(asked_bot)[:-50]:
             del asked_bot[old]
         try:

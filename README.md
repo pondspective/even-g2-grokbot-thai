@@ -143,7 +143,7 @@ These steps follow the Grok Bot docs (Routine triggers, MCP support). The exact 
 1. **Add the relay as a connector** (Grok Bot desktop app → Use the computer and apps → Connect an app):
    - URL: `https://YOUR-RELAY/mcp`, transport: Streamable HTTP
    - Custom header: `Authorization: Bearer <MCP_TOKEN>`
-   - It lists two tools: `reply_to_glasses` and `show_on_glasses` (the second is for Claude Duet, see "Claude" below).
+   - It lists three tools: `reply_to_glasses`, `show_on_glasses` and `glasses_history` (the last two are for Claude Duet, see "Claude" below).
 2. **Create a routine** named "Glasses" with this instruction:
    > When this routine runs, the request body has `msg_id` and `text`. `text` is Pond speaking Thai
    > through his Even G2 glasses. Treat it as a normal message from Pond and use your usual memory and tools.
@@ -216,6 +216,10 @@ A picked bot that is not `BOT_MODE` waits its own default time (30 s for Grok Bo
 3. **Duet messages.** Ask Duet to call `show_on_glasses` with your text. Messages start with `[Duet] `, so you can tell them from answers.
    Messages sent while the glasses are offline are kept (newest 10, for 24 h) and shown when the app reconnects.
    They are in memory only, so an idle Cloud Run instance can lose them. Duet is told so: ask it to post in the chat too.
+   **Glasses history in Duet.** Questions asked on the glasses never appear in a Duet chat: each Claude answer is a
+   separate routine run, and the other bots answer outside Claude. Ask Duet "what did I ask on the glasses?" and it
+   calls `glasses_history`: the last 10 questions from every bot, with the answer, who answered and how long ago.
+   Same limit as above: in memory, so a restart or an idle Cloud Run instance empties it.
 4. **Routine.** At claude.ai/code/routines create a routine named "Glasses", model Sonnet 5.5.
    Give it only the glasses connector plus read-only ones. New routines include every connector by default: remove any that can send or change things.
    Add an **API** trigger, copy the Fire URL and token, and store them:

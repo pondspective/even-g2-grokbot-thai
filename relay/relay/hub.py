@@ -18,6 +18,8 @@ QUEUE_TTL_S = 24 * 3600
 TURNS_MAX = 3  # earlier questions and answers sent along with a new one
 TURNS_TTL_S = 15 * 60
 TURNS_KEPT = 10  # includes questions still waiting for their answer
+HISTORY_MAX = 10  # glasses questions kept for the glasses_history tool (in memory, lost on restart)
+BOT_NAMES = {"grokchat": "Grok Bot chat", "claude": "Claude", "grokbot": "Grok Bot routine", "xai": "Plain Grok"}
 
 
 @dataclass
@@ -28,6 +30,42 @@ class Pending:
     bot: str = ""  # where the question went (grokchat, claude, grokbot, xai)
     created: float = field(default_factory=time.time)
     timeout_task: asyncio.Task | None = None
+
+
+@dataclass
+class Asked:
+    """One question asked on the glasses, for glasses_history."""
+    question: str
+    bot: str
+    asked: float = field(default_factory=time.time)
+    answer: str = ""
+    via: str = ""
+
+
+def _ago(seconds: float) -> str:
+    if seconds < 60:
+        return "just now"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} min ago"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)} h ago"
+    return f"{int(seconds // 86400)} d ago"
+
+
+def format_history(entries: list[Asked], now: float) -> str:
+    """Plain text for the glasses_history tool, oldest first."""
+    if not entries:
+        return ("No glasses questions since the relay last started. It keeps the last "
+                f"{HISTORY_MAX} in memory and loses them when it restarts or goes idle.")
+    n = len(entries)
+    lines = [f"Last {n} glasses question{'s' if n != 1 else ''}, oldest first "
+             f"(the relay keeps {HISTORY_MAX}, in memory, lost on restart):"]
+    for i, e in enumerate(entries, 1):
+        who = BOT_NAMES.get(e.bot, e.bot)
+        if e.via == "xai-fallback":
+            who += ", answered by Plain Grok (fallback)"
+        lines += [f"{i}. {_ago(now - e.asked)} · {who}", f"   Q: {e.question}", f"   A: {e.answer or '(no answer)'}"]
+    return "\n".join(lines)
 
 
 @dataclass
@@ -46,6 +84,7 @@ class Hub:
         self.last_reply_at: float | None = None
         self._queue: dict[str, tuple[float, dict]] = {}  # msg_id -> (when, message), oldest first
         self._turns: dict[str, Turn] = {}  # msg_id -> turn, oldest first
+        self._history: dict[str, Asked] = {}  # msg_id -> question asked on the glasses, oldest first
 
     def add(self, session_id: str, send: Send) -> None:
         self._sessions[session_id] = send
@@ -63,6 +102,15 @@ class Hub:
         self._turns[msg_id] = Turn(question)
         for old in list(self._turns)[:-TURNS_KEPT]:
             del self._turns[old]
+
+    def log_question(self, msg_id: str, question: str, bot: str) -> None:
+        self._history[msg_id] = Asked(question, bot)
+        for old in list(self._history)[:-HISTORY_MAX]:
+            del self._history[old]
+
+    def history(self, limit: int = HISTORY_MAX) -> list[Asked]:
+        """The newest `limit` questions, oldest first."""
+        return list(self._history.values())[-max(1, min(limit, HISTORY_MAX)):]
 
     def recent_turns(self) -> list[Turn]:
         since = time.time() - TURNS_TTL_S
@@ -101,6 +149,8 @@ class Hub:
         self.last_reply_at = time.time()
         if msg_id in self._turns:
             self._turns[msg_id].answer = text
+        if msg_id in self._history:
+            self._history[msg_id].answer, self._history[msg_id].via = text, via
         self._queue.pop(msg_id, None)  # this text is newer than a queued one
         targets = self._order[::-1]
         if p and p.session_id in targets:
