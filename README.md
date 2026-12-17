@@ -106,6 +106,10 @@ On the main screen (Ready), double tap **exits**, and the glasses ask you to con
 **Cancel / back** in the system menu (**tap, then long press**) cancels or goes back too, but never exits.
 **Close** in that menu always exits.
 
+On the phone, **Transcription engine** chooses the whole-clip pass and **Streaming model** chooses the live
+model (Grok STT or MAI-Transcribe-2-Streaming), or **Off** to skip live text and keep only the final pass.
+Both are saved on the phone and apply to the next utterance.
+
 **Screen sleep:** a reply stays on screen for 60 s after it arrives or after your last touch, then the
 screen goes dark. The app draws an all-black frame, and black emits no light on the G2. The SDK has no real
 display-off call. **Tap, swipe or double tap** to bring the same reply and page back; that touch does
@@ -248,7 +252,7 @@ npm run dev && npm run sim          # Even Hub simulator; automation API on :989
 | `FALLBACK_TO_XAI` | `false` (`true` with grokchat) | ask plain Grok if the Bot is late or fails |
 | `STT_LANGUAGE` | `th` | Grok STT language code |
 | `STT_KEYTERMS` | empty | comma-separated words to bias STT (names, brands: `FrontRunnr,Even G2`); sent to Grok as `keyterm` and Paxa as `vocabulary` |
-| `LIVE_STT` | `grok` | live text while you talk: `grok` (default) or `mai` (MAI-Transcribe-2-Streaming through the Azure Speech SDK, **public preview, no SLA**; reuses `AZURE_SPEECH_KEY`). It takes the region from a regional endpoint like `https://southeastasia.api.cognitive.microsoft.com`, or set `AZURE_SPEECH_REGION`. No phrase list: `STT_KEYTERMS` is not used. On one 12 s Thai clip it was clean but misheard one phrase ("Cinema Land"), so compare on your voice with `score_stt.py` before switching |
+| `LIVE_STT` | `grok` | live text while you talk: `grok` (default), `mai` (MAI-Transcribe-2-Streaming through the Azure Speech SDK, **public preview, no SLA**; reuses `AZURE_SPEECH_KEY`), or `off` (no live text; the whole clip goes to the final pass). The phone's **Streaming model** menu overrides this for the next utterance and is saved on the phone. It takes the region from a regional endpoint like `https://southeastasia.api.cognitive.microsoft.com`, or set `AZURE_SPEECH_REGION`. No phrase list: `STT_KEYTERMS` is not used. On one 12 s Thai clip it was clean but misheard one phrase ("Cinema Land"), so compare on your voice with `score_stt.py` before switching |
 | `AZURE_SPEECH_REGION` | from the endpoint | only for `LIVE_STT=mai` with a custom-domain endpoint |
 | `FINAL_STT` | `mai` | whole-clip pass after release: `mai` (MAI-Transcribe-2.5, default), `paxa` (Paxa Transcribe, `paxa-transcribe-v1`), or `grok`. With `mai` and `PAXA_API_KEY` set, Paxa is tried if MAI fails, then Grok |
 | `AZURE_SPEECH_ENDPOINT` / `AZURE_SPEECH_KEY` | empty | Azure Speech resource for MAI (Southeast Asia) |

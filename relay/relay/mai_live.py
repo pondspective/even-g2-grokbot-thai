@@ -1,7 +1,7 @@
 """Live (streaming) Thai speech to text with MAI-Transcribe-2-Streaming, through the Azure Speech SDK.
 
 Same interface as stt.SttSession (open / feed / finish / close / text), so main.py can use either.
-Pick it with LIVE_STT=mai. Grok stays the default.
+Pick it with LIVE_STT=mai, or live_stt "mai" on the phone's start message. Grok stays the default. Off skips it.
 
 How (learn.microsoft.com .../mai-transcribe-2-streaming-speech-sdk, checked 2026-12-14):
     speech_config.model = "mai-transcribe-2-streaming"      # on a normal Speech resource + key + region
