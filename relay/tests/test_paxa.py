@@ -19,10 +19,10 @@ from test_e2e import fake_stt, free_port, start_uvicorn
 SECOND = b"\x01\x00" * 16000  # 1 s of PCM16 at 16 kHz
 
 
-async def run_turn(relay_port: int) -> list[dict]:
+async def run_turn(relay_port: int, start: dict | None = None) -> list[dict]:
     async with websockets.connect(f"ws://127.0.0.1:{relay_port}/ws?token=test-app") as ws:
         ready = json.loads(await ws.recv())
-        await ws.send(json.dumps({"type": "start"}))
+        await ws.send(json.dumps({"type": "start", **(start or {})}))
         for i in range(0, len(SECOND), 3200):
             await ws.send(SECOND[i:i + 3200])
         await ws.send(json.dumps({"type": "stop"}))
@@ -35,14 +35,15 @@ async def run_turn(relay_port: int) -> list[dict]:
 
 
 def env(stt_port: int, fake_port: int, **extra: str) -> None:
-    for k in ("AZURE_SPEECH_KEY", "AZURE_SPEECH_ENDPOINT", "MAI_MODEL", "MAI_STYLE"):
+    for k in ("AZURE_SPEECH_KEY", "AZURE_SPEECH_ENDPOINT", "AZURE_SPEECH_REGION", "MAI_MODEL", "MAI_STYLE"):
         os.environ.pop(k, None)
     os.environ.update({
         "RELAY_APP_TOKEN": "test-app", "MCP_TOKEN": "test-mcp", "XAI_API_KEY": "test-xai",
         "XAI_STT_URL": f"ws://127.0.0.1:{stt_port}/v1/stt",
         "XAI_CHAT_URL": f"http://127.0.0.1:{fake_port}/chat",
         "PAXA_URL": f"http://127.0.0.1:{fake_port}/v1/stt", "PAXA_API_KEY": "test-paxa",
-        "BOT_MODE": "xai", "FINAL_STT": "paxa", "RECORD_LAST": "5", "STT_KEYTERMS": "FrontRunnr,Even G2",
+        "BOT_MODE": "xai", "FINAL_STT": "paxa", "LIVE_STT": "grok", "RECORD_LAST": "5",
+        "STT_KEYTERMS": "FrontRunnr,Even G2",
         **extra,
     })
 
@@ -171,6 +172,134 @@ async def test_phone_picks_gpt_transcribe_per_utterance():
         assert m["stt"] == "gpt" and m["text"] == "จาก gpt"
         assert gpt_calls == [{"model": "gpt-transcribe", "language": "th"}]
     finally:
+        relay.should_exit = fake.should_exit = True
+        stt_server.close()
+        await asyncio.sleep(0.2)
+
+
+def _counting_stt():
+    """Fake Grok STT that records how many streaming sessions were opened."""
+    hits = {"n": 0}
+
+    async def handler(ws):
+        hits["n"] += 1
+        await fake_stt(ws)
+
+    return hits, handler
+
+
+@pytest.mark.asyncio
+async def test_phone_can_turn_live_streaming_off():
+    """live_stt off keeps the clip for the final pass and never opens Grok's streaming socket."""
+    relay_port, fake_port, stt_port = free_port(), free_port(), free_port()
+    paxa_calls: list[dict] = []
+    hits, handler = _counting_stt()
+    env(stt_port, fake_port)
+    from relay.main import create_app
+
+    stt_server = await websockets.serve(handler, "127.0.0.1", stt_port)
+    relay = await start_uvicorn(create_app(), relay_port)
+    fake = await start_uvicorn(make_fake(True, paxa_calls, []), fake_port)
+    try:
+        seen = await run_turn(relay_port, {"live_stt": "off"})
+        sent = next(m for m in seen if m["type"] == "sent")
+        assert seen[0]["live_stt"] == "grok"  # relay default, until this utterance overrides it
+        assert hits["n"] == 0
+        assert not any(m["type"] == "partial" for m in seen)
+        assert sent["stt"] == "paxa" and "long run" in sent["text"]
+        assert paxa_calls and paxa_calls[0]["frames"] == 16000
+        assert seen[-1]["type"] == "reply"
+    finally:
+        relay.should_exit = fake.should_exit = True
+        stt_server.close()
+        await asyncio.sleep(0.2)
+
+
+@pytest.mark.asyncio
+async def test_relay_default_off_also_skips_streaming():
+    relay_port, fake_port, stt_port = free_port(), free_port(), free_port()
+    hits, handler = _counting_stt()
+    env(stt_port, fake_port, LIVE_STT="off")
+    from relay.main import create_app
+
+    stt_server = await websockets.serve(handler, "127.0.0.1", stt_port)
+    relay = await start_uvicorn(create_app(), relay_port)
+    fake = await start_uvicorn(make_fake(True, [], []), fake_port)
+    try:
+        seen = await run_turn(relay_port)
+        sent = next(m for m in seen if m["type"] == "sent")
+        assert seen[0]["live_stt"] == "off"
+        assert hits["n"] == 0 and sent["stt"] == "paxa"
+    finally:
+        relay.should_exit = fake.should_exit = True
+        stt_server.close()
+        await asyncio.sleep(0.2)
+
+
+@pytest.mark.asyncio
+async def test_live_off_without_a_final_engine_errors():
+    relay_port, fake_port, stt_port = free_port(), free_port(), free_port()
+    paxa_calls: list[dict] = []
+    hits, handler = _counting_stt()
+    env(stt_port, fake_port, FINAL_STT="grok")
+    from relay.main import create_app
+
+    stt_server = await websockets.serve(handler, "127.0.0.1", stt_port)
+    relay = await start_uvicorn(create_app(), relay_port)
+    fake = await start_uvicorn(make_fake(True, paxa_calls, []), fake_port)
+    try:
+        seen = await run_turn(relay_port, {"live_stt": "off", "final_stt": "grok"})
+        assert hits["n"] == 0 and paxa_calls == []
+        assert seen[-1]["type"] == "error"
+        assert seen[-1]["message"] == "Streaming is off and no final-pass engine is set"
+    finally:
+        relay.should_exit = fake.should_exit = True
+        stt_server.close()
+        await asyncio.sleep(0.2)
+
+
+@pytest.mark.asyncio
+async def test_phone_mai_live_falls_back_to_final_pass():
+    """Choosing MAI streaming without Azure configured still transcribes the whole clip."""
+    relay_port, fake_port, stt_port = free_port(), free_port(), free_port()
+    hits, handler = _counting_stt()
+    env(stt_port, fake_port)  # no Azure key: MAI live cannot open
+    from relay.main import create_app
+
+    stt_server = await websockets.serve(handler, "127.0.0.1", stt_port)
+    relay = await start_uvicorn(create_app(), relay_port)
+    fake = await start_uvicorn(make_fake(True, [], []), fake_port)
+    try:
+        seen = await run_turn(relay_port, {"live_stt": "mai"})
+        sent = next(m for m in seen if m["type"] == "sent")
+        assert hits["n"] == 0  # did not silently use Grok streaming instead
+        assert sent["stt"] == "paxa"
+    finally:
+        relay.should_exit = fake.should_exit = True
+        stt_server.close()
+        await asyncio.sleep(0.2)
+
+
+@pytest.mark.asyncio
+async def test_phone_grok_live_overrides_relay_mai():
+    relay_port, fake_port, stt_port = free_port(), free_port(), free_port()
+    hits, handler = _counting_stt()
+    env(stt_port, fake_port, LIVE_STT="mai", AZURE_SPEECH_KEY="dummy", AZURE_SPEECH_REGION="southeastasia")
+    from relay.main import create_app
+
+    stt_server = await websockets.serve(handler, "127.0.0.1", stt_port)
+    relay = await start_uvicorn(create_app(), relay_port)
+    fake = await start_uvicorn(make_fake(True, [], []), fake_port)
+    try:
+        seen = await run_turn(relay_port, {"live_stt": "grok"})
+        sent = next(m for m in seen if m["type"] == "sent")
+        assert seen[0]["live_stt"] == "mai"
+        assert hits["n"] == 1  # this utterance used Grok streaming, not the relay's MAI default
+        assert sent["stt"] == "paxa"
+    finally:
+        os.environ["LIVE_STT"] = "grok"
+        os.environ.pop("AZURE_SPEECH_KEY", None)
+        os.environ.pop("AZURE_SPEECH_REGION", None)
         relay.should_exit = fake.should_exit = True
         stt_server.close()
         await asyncio.sleep(0.2)
