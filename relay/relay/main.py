@@ -12,8 +12,10 @@ WebSocket protocol with the app
   app -> relay   {"type":"start"}  begin an utterance
   app -> relay   {"type":"stop"}   end it; transcript goes to Grok Bot
   app -> relay   {"type":"cancel"} drop it
+  app -> relay   {"type":"last"}   send the recent replies again, oldest first (after a reconnect)
+  app -> relay   {"type":"ping"}   answered with {"type":"pong"}
   relay -> app   {"type":"ready"} | {"type":"partial","text"} | {"type":"sent","msg_id","text"}
-                 {"type":"status","text"} | {"type":"reply","msg_id","text","via"} | {"type":"error","message"}
+                 {"type":"status","text"} | {"type":"reply","msg_id","text","via","question"?} | {"type":"error","message"}
 """
 
 from __future__ import annotations
@@ -257,8 +259,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if stt is not None:
                         await stt.close()
                     stt, utt_pcm = None, None
-                elif kind == "last" and hub.last_reply:
-                    await send(hub.last_reply)
+                elif kind == "last":
+                    for msg_id in list(hub.recent):
+                        # Look it up now: a follow-up may have replaced it while the one before was being sent.
+                        if reply := hub.recent.get(msg_id):
+                            await send(reply)
                 elif kind == "ping":
                     await send({"type": "pong"})
         except WebSocketDisconnect:

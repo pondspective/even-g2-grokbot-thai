@@ -80,6 +80,8 @@ const T = {
   speakNow: 'พูดได้เลย…',
   you: 'คุณ: ',
   offline: 'ยังเชื่อมต่อ relay ไม่ได้',
+  linkLost: 'การเชื่อมต่อ relay หลุด แตะเพื่อพูดใหม่', // "Relay connection lost, tap to talk again"
+  noAnswer: 'การเชื่อมต่อเคยหลุดและยังไม่ได้คำตอบ แตะเพื่อถามใหม่', // "... and still no answer, tap to ask again"
   micFailed: 'เปิดไมค์ไม่ได้',
   noRelay: 'ตั้งค่า Relay URL และ token ในแอปบนมือถือก่อน',
 }
@@ -348,6 +350,7 @@ async function main() {
     switch (m.type) {
       case 'ready':
         sttInfo.ready(m.final_stt, m.live_stt)
+        relay?.sendJson({ type: 'last' }) // send again what we may have missed; repeats are ignored below
         break
       case 'partial':
         convo.partial(m.text)
@@ -360,7 +363,7 @@ async function main() {
         draw()
         break
       case 'reply':
-        convo.reply(m.msg_id, m.text) // stays off screen while you are recording
+        if (!convo.reply(m.msg_id, m.text, m.question)) break // already have it; new ones stay off screen while you record
         convo.wake(Date.now()) // lit, and 60 s from now before it goes dark
         saveHistory()
         log(`reply ${m.msg_id} via ${m.via}${listening ? ' (kept: recording)' : ''}`)
@@ -378,7 +381,12 @@ async function main() {
     }
   }
   if (settings.relayUrl && settings.token) {
-    relay = new RelayClient(settings.relayUrl, settings.token, onRelay, ok => { log(ok ? 'relay connected' : 'relay disconnected'); sttInfo.connection(ok); draw() })
+    relay = new RelayClient(settings.relayUrl, settings.token, onRelay, ok => {
+      log(ok ? 'relay connected' : 'relay disconnected')
+      sttInfo.connection(ok)
+      if (!ok && convo.linkLost(T.linkLost)) void stopListening(false)
+      draw()
+    })
     relay.connect()
   } else {
     convo.fail(T.noRelay)
@@ -387,6 +395,8 @@ async function main() {
   // Tick the timers on the status line ("● REC 0:07", "▷ Bot thinking 6s"). That is a text update; tiles stay put.
   // A reply left alone for 60 s goes dark (convo.ts).
   setInterval(() => {
+    // Ask once more: a relay that still held our old connection may have sent the answer there.
+    if (convo.giveUp(Date.now(), T.noAnswer)) { relay?.sendJson({ type: 'last' }); draw(); return }
     if (convo.tick(Date.now())) { log('screen dark: tap or swipe to see the reply again'); draw(); return }
     if (convo.asleep) return
     if (listening || convo.awaiting || convo.mode === 'transcribing' || convo.mode === 'waiting') draw()
