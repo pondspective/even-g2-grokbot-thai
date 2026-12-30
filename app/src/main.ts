@@ -33,25 +33,19 @@ import { RelayClient, type RelayMessage } from './relay'
 import { Conversation, replyBody, type Reply } from './convo'
 import { parseHistory, serializeHistory } from './history'
 import { LIMIT, createLink } from './link'
+import { asFinal, asLive, startMessage, type DisplayMode, type Settings } from './settings'
 
 // Every bridge call (drawing, mic, storage, page, exit) goes through this: one at a time, time-limited.
 const link = createLink()
 
 // ---------------------------------------------------------------- settings
-type DisplayMode = 'image' | 'text'
-interface Settings {
-  relayUrl: string
-  token: string
-  display: DisplayMode
-  mic: 'glasses' | 'phone'
-  stt: '' | 'mai' | 'paxa' | 'gpt' | 'grok' // final-pass engine; '' = relay default
-}
 const DEFAULTS: Settings = {
   relayUrl: import.meta.env.VITE_RELAY_URL ?? '',
   token: import.meta.env.VITE_RELAY_TOKEN ?? '',
   display: (import.meta.env.VITE_DISPLAY_MODE as DisplayMode) ?? 'image',
   mic: 'glasses',
   stt: '',
+  live: '',
 }
 const CFG_KEY = 'g2grok.settings'
 const HISTORY_KEY = 'g2grok.history'
@@ -69,8 +63,10 @@ async function syncWidgetToken(bridge: EvenAppBridge, token: string): Promise<bo
 async function loadSettings(bridge: EvenAppBridge): Promise<Settings> {
   try {
     const raw = await link('read settings', LIMIT.storage, () => bridge.getLocalStorage(CFG_KEY))
-    return raw ? { ...DEFAULTS, ...JSON.parse(raw) } : DEFAULTS
-  } catch { return DEFAULTS }
+    const merged: Settings = raw ? { ...DEFAULTS, ...JSON.parse(raw) } : { ...DEFAULTS }
+    // A stored value the app does not know (or an older build) falls back to the relay default.
+    return { ...merged, stt: asFinal(merged.stt), live: asLive(merged.live) }
+  } catch { return { ...DEFAULTS } }
 }
 
 // ---------------------------------------------------------------- UI text
@@ -173,25 +169,39 @@ const STT_NAMES: Record<string, string> = {
 }
 const sttName = (k?: string) => (k ? STT_NAMES[k] ?? k : '?')
 
+function liveLabel(k?: string): string {
+  if (k === 'off') return 'ปิด'
+  if (k === 'mai') return STT_NAMES['mai-live']
+  if (!k || k === 'grok') return STT_NAMES.grok
+  return sttName(k)
+}
+
 function sttIndicator() {
   const el = document.getElementById('stt')
-  let live: string | undefined // live engine while you talk
+  let relayLive: string | undefined // streaming model the relay uses when the phone picks nothing
   let relayDefault: string | undefined // final pass the relay uses when the phone picks nothing
-  let pick = '' // the phone's choice, '' = relay default
-  let configured: string | undefined // final pass in effect
+  let pick = '' // the phone's final-pass choice, '' = relay default
+  let livePick = '' // the phone's streaming-model choice, '' = relay default
   let lastUsed: string | undefined // engine behind the most recent transcript
   let connected = false
+  const configured = () => pick || relayDefault
+  const liveNow = () => livePick || relayLive
   const render = () => {
     if (!el) return
-    if (!connected && !configured) { el.textContent = 'STT: ยังไม่เชื่อมต่อ relay'; return }
+    const final = configured()
+    if (!connected && !final) { el.textContent = 'STT: ยังไม่เชื่อมต่อ relay'; return }
+    const live = liveNow()
     const used = lastUsed
-      ? ` · ครั้งล่าสุด: <b>${sttName(lastUsed)}</b>${configured && lastUsed !== configured ? ' <span class="warn">(สำรอง/fallback)</span>' : ''}`
+      ? ` · ครั้งล่าสุด: <b>${sttName(lastUsed)}</b>${final && lastUsed !== final ? ' <span class="warn">(สำรอง/fallback)</span>' : ''}`
       : ''
-    el.innerHTML = `STT สด: <b>${live === 'mai' ? STT_NAMES['mai-live'] : STT_NAMES.grok}</b> → ฉบับสุดท้าย: <b>${configured === 'grok' ? STT_NAMES.grok : sttName(configured)}</b>${used}`
+    // Off plus "Grok live text only" has nothing left to transcribe with.
+    const offGap = live === 'off' && (!final || final === 'grok') ? ' <span class="warn">(no final pass)</span>' : ''
+    el.innerHTML = `STT สด: <b>${liveLabel(live)}</b> → ฉบับสุดท้าย: <b>${final === 'grok' ? STT_NAMES.grok : sttName(final)}</b>${offGap}${used}`
   }
   return {
-    ready(final?: string, liveEngine?: string) { relayDefault = final; configured = pick || final; live = liveEngine; connected = true; render() },
-    pick(value: string) { pick = value; configured = value || relayDefault; render() },
+    ready(final?: string, liveEngine?: string) { relayDefault = final; relayLive = liveEngine; connected = true; render() },
+    pick(value: string) { pick = value; render() },
+    pickLive(value: string) { livePick = value; render() },
     used(engine?: string) { lastUsed = engine; render() },
     connection(ok: boolean) { connected = ok; render() },
   }
@@ -206,6 +216,7 @@ async function main() {
   const settings = await loadSettings(bridge)
   bindSettingsForm(bridge, settings)
   bindSttPicker(bridge, settings, sttInfo)
+  bindLivePicker(bridge, settings, sttInfo)
   // Nothing to connect to yet: show the settings menu instead of a bare page.
   if (!settings.relayUrl || !settings.token) openSettings()
   // Also covers a token that came from VITE_RELAY_TOKEN and was never saved through the form.
@@ -400,7 +411,7 @@ async function main() {
     convo.start(listenStartedAt)
     listening = true
     draw()
-    relay.sendJson(settings.stt ? { type: 'start', final_stt: settings.stt } : { type: 'start' })
+    relay.sendJson(startMessage(settings))
     const source = settings.mic === 'phone' ? AudioInputSource.Phone : AudioInputSource.Glasses
     const ok = await link('mic on', LIMIT.mic, () => bridge.audioControl(true, source))
       .catch(e => { log(`${e}`); return false })
@@ -515,17 +526,35 @@ function openSettings() {
   if (dlg && !dlg.open) dlg.showModal()
 }
 
+/** Persist one home-page engine choice. It applies to the next utterance; the page does not reload. */
+function saveEngineChoice(bridge: EvenAppBridge, s: Settings): void {
+  void link('save settings', LIMIT.storage, () => bridge.setLocalStorage(CFG_KEY, JSON.stringify(s)))
+    .then(ok => { if (!ok) console.warn('[g2grok] could not save the engine choice') }, () => console.warn('[g2grok] could not save the engine choice'))
+}
+
 /** Home-page dropdown for the final-pass engine: applies to the next utterance, no restart. */
 function bindSttPicker(bridge: EvenAppBridge, s: Settings, info: ReturnType<typeof sttIndicator>) {
   const sel = document.getElementById('stt-select') as HTMLSelectElement | null
   if (!sel) return
   sel.value = s.stt
   info.pick(s.stt)
-  sel.addEventListener('change', async () => {
-    s.stt = sel.value as Settings['stt']
+  sel.addEventListener('change', () => {
+    s.stt = asFinal(sel.value)
     info.pick(s.stt)
-    const ok = await link('save settings', LIMIT.storage, () => bridge.setLocalStorage(CFG_KEY, JSON.stringify(s))).catch(() => false)
-    if (!ok) console.warn('[g2grok] could not save the engine choice')
+    saveEngineChoice(bridge, s)
+  })
+}
+
+/** Home-page dropdown for the streaming model, including Off. Same save path as the final-pass engine. */
+function bindLivePicker(bridge: EvenAppBridge, s: Settings, info: ReturnType<typeof sttIndicator>) {
+  const sel = document.getElementById('live-select') as HTMLSelectElement | null
+  if (!sel) return
+  sel.value = s.live
+  info.pickLive(s.live)
+  sel.addEventListener('change', () => {
+    s.live = asLive(sel.value)
+    info.pickLive(s.live)
+    saveEngineChoice(bridge, s)
   })
 }
 
@@ -548,6 +577,7 @@ function bindSettingsForm(bridge: EvenAppBridge, s: Settings) {
       display: field('display').value as DisplayMode,
       mic: field('mic').value as Settings['mic'],
       stt: s.stt, // picked on the home page, not in this dialog
+      live: s.live, // same: streaming model, next utterance, no restart
     }
     const saved = await link('save settings', LIMIT.storage, () => bridge.setLocalStorage(CFG_KEY, JSON.stringify(next)))
       .catch(e => { console.warn('[g2grok]', `${e}`); return false })

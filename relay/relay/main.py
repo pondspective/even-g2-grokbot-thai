@@ -9,7 +9,9 @@ Endpoints
 
 WebSocket protocol with the app
   app -> relay   binary            PCM16 LE, 16 kHz, mono (straight from audioEvent.audioPcm)
-  app -> relay   {"type":"start"}  begin an utterance
+  app -> relay   {"type":"start"}  begin an utterance. Optional final_stt (mai|paxa|gpt|grok)
+                 and live_stt (grok|mai|off). Omit either to keep the relay default.
+                 live_stt "off" skips live text and uses the final pass only.
   app -> relay   {"type":"stop"}   end it; transcript goes to Grok Bot
   app -> relay   {"type":"cancel"} drop it
   relay -> app   {"type":"ready"} | {"type":"partial","text"} | {"type":"sent","msg_id","text"}
@@ -187,11 +189,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await ws.send_text(json.dumps(msg, ensure_ascii=False))
 
         hub.add(sid, send)
-        await send({"type": "ready", "bot_mode": s.bot_mode, "final_stt": s.final_stt, "live_stt": s.live_stt,
+        await send({"type": "ready", "bot_mode": s.bot_mode, "final_stt": s.final_stt, "live_stt": s.live_engine(),
                          "engines": {n: s.keyed(n) for n in ("mai", "paxa", "gpt")}})
         stt: SttSession | MaiLiveSession | None = None
-        engine_pick: str | None = None  # final-pass engine chosen on the phone's settings page, per utterance
-        utt_pcm: bytearray | None = None  # whole utterance, for the Paxa pass and recordings
+        engine_pick: str | None = None  # final-pass engine chosen on the phone, per utterance
+        live_for_utt = s.live_engine()  # streaming model for the utterance in progress
+        utt_pcm: bytearray | None = None  # whole utterance, for the final pass and recordings
 
         async def on_text(text: str) -> None:
             await send({"type": "partial", "text": text})
@@ -225,7 +228,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         try:
                             await stt.feed(msg["bytes"])
                         except Exception as exc:  # noqa: BLE001 - Paxa can still save the turn
-                            log.warning("Live STT (%s) dropped mid-utterance: %s", s.live_stt, exc)
+                            log.warning("Live STT (%s) dropped mid-utterance: %s", live_for_utt, exc)
                             await stt.close()
                             stt = None
                     continue
@@ -237,20 +240,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if kind == "start":
                     if stt is not None:
                         await stt.close()
+                        stt = None
                     utt_pcm = bytearray()
                     pick = data.get("final_stt")
                     engine_pick = pick if isinstance(pick, str) and pick in ("mai", "paxa", "gpt", "grok") else None
-                    stt = MaiLiveSession(s, on_text) if s.live_stt == "mai" else SttSession(s, on_text)
-                    try:
-                        await stt.open()
-                        await send({"type": "status", "text": "listening"})
-                    except SttError as exc:
-                        stt = None
+                    raw_live = data.get("live_stt")
+                    live_for_utt = s.live_engine(raw_live if isinstance(raw_live, str) else None)
+                    # Off: keep the clip for the final pass and do not open a streaming session.
+                    if live_for_utt == "off":
                         if s.final_chain_for(engine_pick) == []:
                             utt_pcm = None
-                            await send({"type": "error", "message": str(exc)})
+                            await send({"type": "error", "message": "Streaming is off and no final-pass engine is set"})
                         else:
-                            log.warning("Live STT (%s) unavailable, final pass only this turn: %s", s.live_stt, exc)
+                            await send({"type": "status", "text": "listening"})
+                    else:
+                        stt = MaiLiveSession(s, on_text) if live_for_utt == "mai" else SttSession(s, on_text)
+                        try:
+                            await stt.open()
+                            await send({"type": "status", "text": "listening"})
+                        except SttError as exc:
+                            stt = None
+                            if s.final_chain_for(engine_pick) == []:
+                                utt_pcm = None
+                                await send({"type": "error", "message": str(exc)})
+                            else:
+                                log.warning("Live STT (%s) unavailable, final pass only this turn: %s", live_for_utt, exc)
                 elif kind == "stop":
                     await finish_utterance()
                 elif kind == "cancel":

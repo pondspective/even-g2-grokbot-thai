@@ -33,8 +33,9 @@ class Settings:
         default_factory=lambda: tuple(t.strip() for t in _env("STT_KEYTERMS").split(",") if t.strip())
     )
 
-    # Live text while you talk: "grok" (default, xAI streaming STT) or "mai" (MAI-Transcribe-2-Streaming through
-    # the Azure Speech SDK, public preview). "mai" reuses AZURE_SPEECH_KEY and needs a region.
+    # Live text while you talk: "grok" (default, xAI streaming STT), "mai" (MAI-Transcribe-2-Streaming
+    # through the Azure Speech SDK, public preview), or "off" (no live text; the whole clip goes to the
+    # final pass). "mai" reuses AZURE_SPEECH_KEY and needs a region. The phone can override this per utterance.
     live_stt: str = field(default_factory=lambda: _env("LIVE_STT", "grok").lower())
 
     # Second pass on the whole clip after you let go: "mai" (Azure MAI-Transcribe), "paxa" (Paxa STT Lite)
@@ -127,6 +128,16 @@ class Settings:
     @property
     def final_chain(self) -> list[str]:
         return self.final_chain_for(None)
+
+    def live_engine(self, pick: str | None = None) -> str:
+        """Streaming model for one utterance. `pick` is the phone's choice (grok, mai, off);
+        anything else means the relay default. Unknown defaults count as grok. off opens no live session."""
+        choice = pick if pick in ("grok", "mai", "off") else self.live_stt
+        if choice == "mai":
+            return "mai"
+        if choice == "off":
+            return "off"
+        return "grok"
 
     def missing(self) -> list[str]:
         """Names of required settings that are empty, for a clear startup error."""
