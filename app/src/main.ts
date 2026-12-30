@@ -31,6 +31,7 @@ import {
 } from './render'
 import { RelayClient, type RelayMessage } from './relay'
 import { Conversation, replyBody, type Reply } from './convo'
+import { MicMeter } from './meter'
 import { parseHistory, serializeHistory } from './history'
 import { LIMIT, createLink } from './link'
 
@@ -231,6 +232,7 @@ async function main() {
   }
   let listening = false // the mic is open (convo.mode can already have moved on)
   let listenStartedAt = 0
+  let meter = new MicMeter() // a fresh one per recording
 
   // Wrapped pages per reply text; a follow-up re-delivers a longer text, so key by text.
   const pageCache = new Map<string, string[][]>()
@@ -280,12 +282,15 @@ async function main() {
     else { log(`text ${name} failed`); sentText.delete(id) }
   }
   let drawAgain = false
+  let drawBody = false // the next frame needs more than the status line
 
   function model(): { header: string; body: string; lines?: string[]; footer: string } {
     const shown = convo.shown
     const pages = shown ? pagesOf(replyBody(shown)) : []
     const status = {
-      header: convo.statusLine(Date.now(), { connected: relay?.connected ?? false, pages: Math.max(1, pages.length) }),
+      header: convo.statusLine(Date.now(), {
+        connected: relay?.connected ?? false, pages: Math.max(1, pages.length), mic: meter.bars(Date.now()),
+      }),
       footer: convo.hint(pages.length),
     }
     switch (convo.mode) {
@@ -298,13 +303,14 @@ async function main() {
     }
   }
 
-  async function drawOnce() {
+  async function drawOnce(statusOnly: boolean) {
     const m = model()
     const dark = convo.asleep // black emits no light on the G2: as good as display off
     // The header and footer are text, not part of the image tiles, so dark blanks them as well.
     if (dark) { m.header = ' '; m.footer = ' ' }
     // Status line first: it is text, so it lands at once, before any image tile.
     await setText(HEADER_ID, 'header', m.header)
+    if (statusOnly) return
     if (settings.display === 'text') {
       await setText(BODY_ID, 'body', dark ? ' ' : m.lines ? m.lines.join('\n') : m.body)
       return
@@ -331,13 +337,17 @@ async function main() {
     }
   }
 
-  function draw(): void {
+  /** statusOnly: skip the body and hints. The mic bars use it, so they never render or retry image tiles. */
+  function draw(statusOnly = false): void {
     drawAgain = true
+    if (!statusOnly) drawBody = true
     if (drawing) return
     drawing = (async () => {
       while (drawAgain) {
+        const headerOnly = !drawBody
         drawAgain = false
-        try { await drawOnce() } catch (e) { log(`draw error: ${e}`) }
+        drawBody = false
+        try { await drawOnce(headerOnly) } catch (e) { log(`draw error: ${e}`) }
       }
     })().finally(() => { drawing = undefined })
   }
@@ -398,6 +408,7 @@ async function main() {
     if (!relay?.connected) { convo.fail(T.offline); draw(); return }
     listenStartedAt = Date.now()
     convo.start(listenStartedAt)
+    meter = new MicMeter()
     listening = true
     draw()
     relay.sendJson(settings.stt ? { type: 'start', final_stt: settings.stt } : { type: 'start' })
@@ -423,6 +434,7 @@ async function main() {
     await link('mic off', LIMIT.mic, () => bridge.audioControl(false)).catch(e => log(`${e}`))
     listening = false
     stopping = false
+    log(`mic level: ${meter.summary()}`)
     relay?.sendJson({ type: send ? 'stop' : 'cancel' })
     convo.stop(send, Date.now())
     draw()
@@ -444,7 +456,9 @@ async function main() {
   // ---- input
   bridge.onEvenHubEvent(event => {
     if (event.audioEvent) {
-      if (listening) relay?.sendAudio(event.audioEvent.audioPcm)
+      if (!listening) return
+      relay?.sendAudio(event.audioEvent.audioPcm)
+      if (meter.push(event.audioEvent.audioPcm, Date.now())) draw(true)
       return
     }
     // Opening the menu: FOREGROUND_ENTER -> menuItemClickEvent (if an item is picked) -> FOREGROUND_EXIT.

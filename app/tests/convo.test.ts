@@ -167,6 +167,15 @@ test('status line counts recording time and bot waiting time', () => {
   assert.equal(c.statusLine(15_000, { connected: true, pages: 1 }), '▷ Bot thinking 6s')
 })
 
+test('the recording status shows the mic level next to the timer, and other screens do not', () => {
+  const c = new Conversation()
+  c.start(0)
+  assert.equal(c.statusLine(7000, { connected: true, pages: 1, mic: '▁▃▅▂▁' }), '● REC 0:07 ▁▃▅▂▁')
+  assert.equal(c.statusLine(7000, { connected: true, pages: 1, mic: '' }), '● REC 0:07')
+  c.stop(true, 7000)
+  assert.equal(c.statusLine(7000, { connected: true, pages: 1, mic: '▁▃▅▂▁' }), '▷ Transcribing 0s')
+})
+
 test('status line shows ready, offline, and reply position', () => {
   const c = new Conversation()
   assert.equal(c.statusLine(0, { connected: true, pages: 1 }), '○ Ready')
