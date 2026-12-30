@@ -32,7 +32,7 @@ Grok Bot (with its memory and tools) answers, and the Thai answer shows up on th
 | **Two passes: Grok STT live, MAI-Transcribe-2.5 final** (changed 2026-12-14, was Paxa STT Lite) | Push-to-talk means the whole clip exists when you let go, and every model on the Thai ASR leaderboard scores better on whole clips than streaming. On 2026-12-13, MAI-Transcribe-2 ranked 5th (index CER 14.68) and 2.5 ranked 6th (14.71), ahead of Paxa STT Lite (8th, 15.14). MAI is also about 4 to 5x cheaper ($0.10 promo, or the leaderboard's $0.1164, vs about $0.51 per audio hour). 2.5 is the default over 2 because the Thai gap is 0.03 (noise), 2.5 is 2x faster, and it takes 10,000 phrase-list words vs 200. | Microsoft calls $0.10 a promo until 2026-12-31, and the 2027 price is unpublished. MAI is in preview. It adds an Azure account and resource (pick **southeastasia**, next to Cloud Run Singapore). About 1 to 2 s extra after release (**speculation, not measured**). If MAI fails, Paxa STT Lite (preview) is tried when `PAXA_API_KEY` is set, then Grok's text. Paxa also stays a one-line switch (`FINAL_STT=paxa`). PoopeyASR was rejected: Paxa says it is built for clean close-mic all-Thai speech. The leaderboard's top 3 (meawnoi, OpenThai2.1, Chinda ASR Pro v2.7) are not wired in. I found no public API docs for meawnoi. |
 | **Grok STT for live text** | Same vendor and key as Grok. Thai (`th`) is supported. Streaming is $0.20 per audio hour. | Its Thai accuracy is not on the Thai ASR leaderboard. VISAI OpenSpeech or Paxa PoopeyASR can be swapped in later (see "Next steps"). |
 | **Relay holds every secret** | The xAI key never sits in the WebView. It also gets around CORS. | One more thing to deploy. |
-| **One relay instance** | Pending questions live in memory. Fine for one person's glasses. | Not for multiple users without Redis or similar. |
+| **One relay instance** | Pending questions and the last 20 replies live in memory. Fine for one person's glasses. | Not for multiple users without Redis or similar. |
 
 ## Repo layout
 
@@ -48,7 +48,7 @@ app/              Even Hub app (Vite + TypeScript, SDK 0.0.16)
   src/main.ts     state machine, input, mic, drawing
   src/render.ts   Thai word wrap (Intl.Segmenter), canvas → 8-bit grey → 4 body tiles
   src/link.ts     one-at-a-time queue with time limits for every glasses call
-  src/relay.ts    WebSocket client with reconnect
+  src/relay.ts    WebSocket client: notices a dead link, reconnects
   app.json        permissions: g2-microphone, phone-microphone, network whitelist
 ```
 
@@ -116,6 +116,13 @@ display-off call. **Tap, swipe or double tap** to bring the same reply and page 
 nothing else, so it won't start a recording. **Press and hold** wakes it and starts talking. A new reply or
 a Bot follow-up lights the screen by itself. Only the reply screen sleeps: Ready, recording and waiting
 stay lit. Change `SLEEP_AFTER_MS` in `app/src/convo.ts` to tune the time.
+
+**Lost connection:** the app pings the relay every 20 s. If the relay goes silent, the app notices 60 to
+80 s after its last message, shows `x Relay offline` and reconnects by itself. A recording in progress is
+dropped with a message, so say it again. While you wait for an answer, the app keeps waiting. If nothing
+has come 3 minutes after you asked, it says so. On every connect, the app asks the relay for its last 20
+replies and adds the ones it doesn't have, oldest first. Those 20 live in the relay's memory, so a relay
+restart loses them.
 
 **If double tap opens Even AI instead:** a double-tap shortcut set in the Even app takes the gesture
 before this app sees it, even while the app is open. Use **Cancel / back** from the menu instead.
