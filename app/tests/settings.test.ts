@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { asFinal, asLive, startMessage } from '../src/settings.ts'
+import { asFinal, asLive, asOnlyMe, startMessage } from '../src/settings.ts'
 
 test('start message omits engines left on the relay default', () => {
   assert.deepEqual(startMessage({ stt: '', live: '' }), { type: 'start' })
@@ -27,4 +27,9 @@ test('unknown stored values fall back to the relay default instead of being sent
   assert.equal(asFinal('gpt'), 'gpt')
   assert.equal(asFinal(1), '')
   assert.deepEqual(startMessage({ stt: 'nope' as 'mai', live: 'stream' as 'off' }), { type: 'start' })
+})
+
+test('only my voice is off unless it was saved as on', () => {
+  assert.equal(asOnlyMe(true), true)
+  for (const v of [undefined, null, false, 'true', 1]) assert.equal(asOnlyMe(v), false)
 })

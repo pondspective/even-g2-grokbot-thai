@@ -13,6 +13,7 @@ export interface Settings {
   mic: 'glasses' | 'phone'
   stt: FinalStt // final-pass engine; '' = relay default
   live: LiveStt
+  onlyMe: boolean // mute other people (mute.ts)
 }
 
 const FINALS: readonly FinalStt[] = ['', 'mai', 'paxa', 'gpt', 'grok']
@@ -24,6 +25,11 @@ export function asFinal(v: unknown): FinalStt {
 
 export function asLive(v: unknown): LiveStt {
   return (LIVES as readonly unknown[]).includes(v) ? v as LiveStt : ''
+}
+
+/** Off unless it was saved as on. */
+export function asOnlyMe(v: unknown): boolean {
+  return v === true
 }
 
 /** What the phone sends to begin an utterance. Omitted engines stay on the relay default. */

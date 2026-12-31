@@ -34,7 +34,9 @@ import { Conversation, replyBody, type Reply } from './convo'
 import { MicMeter } from './meter'
 import { parseHistory, serializeHistory } from './history'
 import { LIMIT, createLink } from './link'
-import { asFinal, asLive, startMessage, type DisplayMode, type Settings } from './settings'
+import { OthersMute } from './mute'
+import { SpeakerTags } from './speaker'
+import { asFinal, asLive, asOnlyMe, startMessage, type DisplayMode, type Settings } from './settings'
 
 // Every bridge call (drawing, mic, storage, page, exit) goes through this: one at a time, time-limited.
 const link = createLink()
@@ -47,6 +49,7 @@ const DEFAULTS: Settings = {
   mic: 'glasses',
   stt: '',
   live: '',
+  onlyMe: false,
 }
 const CFG_KEY = 'g2grok.settings'
 const HISTORY_KEY = 'g2grok.history'
@@ -66,7 +69,7 @@ async function loadSettings(bridge: EvenAppBridge): Promise<Settings> {
     const raw = await link('read settings', LIMIT.storage, () => bridge.getLocalStorage(CFG_KEY))
     const merged: Settings = raw ? { ...DEFAULTS, ...JSON.parse(raw) } : { ...DEFAULTS }
     // A stored value the app does not know (or an older build) falls back to the relay default.
-    return { ...merged, stt: asFinal(merged.stt), live: asLive(merged.live) }
+    return { ...merged, stt: asFinal(merged.stt), live: asLive(merged.live), onlyMe: asOnlyMe(merged.onlyMe) }
   } catch { return { ...DEFAULTS } }
 }
 
@@ -220,6 +223,7 @@ async function main() {
   bindSettingsForm(bridge, settings)
   bindSttPicker(bridge, settings, sttInfo)
   bindLivePicker(bridge, settings, sttInfo)
+  bindOnlyMe(bridge, settings)
   // Nothing to connect to yet: show the settings menu instead of a bare page.
   if (!settings.relayUrl || !settings.token) openSettings()
   // Also covers a token that came from VITE_RELAY_TOKEN and was never saved through the form.
@@ -246,6 +250,8 @@ async function main() {
   let listening = false // the mic is open (convo.mode can already have moved on)
   let listenStartedAt = 0
   let meter = new MicMeter() // a fresh one per recording
+  let speakerTags = new SpeakerTags() // a fresh one per recording
+  let othersMute: OthersMute | undefined // same, and only when "Only my voice" is on
 
   // Wrapped pages per reply text; a follow-up re-delivers a longer text, so key by text.
   const pageCache = new Map<string, string[][]>()
@@ -430,6 +436,8 @@ async function main() {
     listenStartedAt = Date.now()
     convo.start(listenStartedAt)
     meter = new MicMeter()
+    speakerTags = new SpeakerTags()
+    othersMute = settings.onlyMe ? new OthersMute() : undefined
     listening = true
     draw()
     relay.sendJson(startMessage(settings))
@@ -456,6 +464,8 @@ async function main() {
     listening = false
     stopping = false
     log(`mic level: ${meter.summary()}`)
+    log(`speaker tags (frames): ${speakerTags.summary()}`)
+    if (othersMute) log(`only my voice: muted ${Math.round(othersMute.mutedMs)} ms`)
     relay?.sendJson({ type: send ? 'stop' : 'cancel' })
     convo.stop(send, Date.now())
     draw()
@@ -478,8 +488,11 @@ async function main() {
   bridge.onEvenHubEvent(event => {
     if (event.audioEvent) {
       if (!listening) return
-      relay?.sendAudio(event.audioEvent.audioPcm)
-      if (meter.push(event.audioEvent.audioPcm, Date.now())) draw(true)
+      const { audioPcm, speakerRole } = event.audioEvent
+      relay?.sendAudio(othersMute ? othersMute.filter(speakerRole, audioPcm) : audioPcm)
+      // Both measure the original audio: the bars show that the mic works, even while someone is muted.
+      speakerTags.push(speakerRole, audioPcm)
+      if (meter.push(audioPcm, Date.now())) draw(true)
       return
     }
     // Opening the menu: FOREGROUND_ENTER -> menuItemClickEvent (if an item is picked) -> FOREGROUND_EXIT.
@@ -550,10 +563,10 @@ function openSettings() {
   if (dlg && !dlg.open) dlg.showModal()
 }
 
-/** Persist one home-page engine choice. It applies to the next utterance; the page does not reload. */
-function saveEngineChoice(bridge: EvenAppBridge, s: Settings): void {
+/** Persist one home-page choice. It applies to the next utterance; the page does not reload. */
+function saveChoice(bridge: EvenAppBridge, s: Settings): void {
   void link('save settings', LIMIT.storage, () => bridge.setLocalStorage(CFG_KEY, JSON.stringify(s)))
-    .then(ok => { if (!ok) console.warn('[g2grok] could not save the engine choice') }, () => console.warn('[g2grok] could not save the engine choice'))
+    .then(ok => { if (!ok) console.warn('[g2grok] could not save the choice') }, () => console.warn('[g2grok] could not save the choice'))
 }
 
 /** Home-page dropdown for the final-pass engine: applies to the next utterance, no restart. */
@@ -565,7 +578,7 @@ function bindSttPicker(bridge: EvenAppBridge, s: Settings, info: ReturnType<type
   sel.addEventListener('change', () => {
     s.stt = asFinal(sel.value)
     info.pick(s.stt)
-    saveEngineChoice(bridge, s)
+    saveChoice(bridge, s)
   })
 }
 
@@ -578,7 +591,18 @@ function bindLivePicker(bridge: EvenAppBridge, s: Settings, info: ReturnType<typ
   sel.addEventListener('change', () => {
     s.live = asLive(sel.value)
     info.pickLive(s.live)
-    saveEngineChoice(bridge, s)
+    saveChoice(bridge, s)
+  })
+}
+
+/** Home-page checkbox that mutes other people: applies to the next recording, no restart. */
+function bindOnlyMe(bridge: EvenAppBridge, s: Settings) {
+  const box = document.getElementById('only-me') as HTMLInputElement | null
+  if (!box) return
+  box.checked = s.onlyMe
+  box.addEventListener('change', () => {
+    s.onlyMe = box.checked
+    saveChoice(bridge, s)
   })
 }
 
@@ -602,6 +626,7 @@ function bindSettingsForm(bridge: EvenAppBridge, s: Settings) {
       mic: field('mic').value as Settings['mic'],
       stt: s.stt, // picked on the home page, not in this dialog
       live: s.live, // same: streaming model, next utterance, no restart
+      onlyMe: s.onlyMe, // same
     }
     const saved = await link('save settings', LIMIT.storage, () => bridge.setLocalStorage(CFG_KEY, JSON.stringify(next)))
       .catch(e => { console.warn('[g2grok]', `${e}`); return false })
