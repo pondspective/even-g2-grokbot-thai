@@ -1,4 +1,5 @@
 // "Only my voice": replaces mic frames the Even app tags as someone else with silence (issue #18).
+// The fallback when there is no voice sample or the relay cannot match voices (issue #23, relay/relay/voice.py).
 //
 // - Silence, not a gap, so timing stays right for speech-to-text and for the saved clip.
 // - "other" must hold for HOLD_MS before muting starts, because the tag also slips to "other" for

@@ -1,12 +1,16 @@
 // WebSocket client for the Python relay, with automatic reconnect.
 
 export type RelayMessage =
-  | { type: 'ready'; bot_mode: string; final_stt?: string; live_stt?: string }
+  | { type: 'ready'; bot_mode: string; final_stt?: string; live_stt?: string; voice?: boolean; confirm?: boolean }
   | { type: 'partial'; text: string }
   | { type: 'sent'; msg_id: string; text: string; stt?: 'mai' | 'paxa' | 'grok' }
+  | { type: 'hold'; msg_id: string; text: string; utt: number; stt?: string } // not sent until we "confirm" it
+  | { type: 'expired'; msg_id: string } // our "confirm" came too late: not sent
   | { type: 'status'; text: string }
   | { type: 'reply'; msg_id: string; text: string; via: string; question?: string }
   | { type: 'error'; message: string }
+  | { type: 'voice'; kept_ms: number; dropped_ms: number; min: number; scores: Array<number | null> }
+  | { type: 'voiceprint'; voiceprint?: string; error?: string }
   | { type: 'pong' }
 
 // How long the relay may be silent before the link counts as dead.
