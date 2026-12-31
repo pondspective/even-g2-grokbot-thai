@@ -106,7 +106,7 @@ gcloud run deploy "$SERVICE" \
   --min-instances 0 \
   --concurrency 20 \
   --session-affinity \
-  --memory 512Mi --cpu 1 \
+  --memory 1Gi --cpu 1 \
   --set-env-vars "BOT_MODE=$BOT_MODE,FINAL_STT=$FINAL_STT,LIVE_STT=$LIVE_STT,RECORD_LAST=$RECORD_LAST,STT_LANGUAGE=th,REPLY_TIMEOUT_S=$REPLY_TIMEOUT_S,FALLBACK_TO_XAI=$FALLBACK_TO_XAI$EXTRA_ENV" \
   --set-secrets "$SECRETS"
 

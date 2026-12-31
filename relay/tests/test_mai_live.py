@@ -37,6 +37,29 @@ def test_live_stt_defaults_to_grok():
     assert _settings(LIVE_STT="MAI").live_stt == "mai"
 
 
+def test_live_engine_phone_choice_or_relay_default():
+    grok = _settings(LIVE_STT="grok")
+    assert grok.live_engine(None) == "grok"
+    assert grok.live_engine("nope") == "grok"
+    assert grok.live_engine("mai") == "mai"
+    assert grok.live_engine("off") == "off"
+    assert _settings(LIVE_STT="OFF").live_engine(None) == "off"
+    assert _settings(LIVE_STT="MAI").live_engine("grok") == "grok"
+    # An unknown relay default still streams with Grok rather than going silent.
+    assert _settings(LIVE_STT="something").live_engine(None) == "grok"
+
+
+def test_live_off_does_not_require_azure():
+    base = {
+        "RELAY_APP_TOKEN": "t", "XAI_API_KEY": "k", "BOT_MODE": "xai", "FINAL_STT": "grok",
+        "AZURE_SPEECH_KEY": "", "AZURE_SPEECH_REGION": "",
+    }
+    off = _settings(LIVE_STT="off", **base).missing()
+    assert "AZURE_SPEECH_KEY" not in off and "AZURE_SPEECH_REGION" not in off
+    mai = _settings(LIVE_STT="mai", AZURE_SPEECH_ENDPOINT="https://x.cognitiveservices.azure.com", **base).missing()
+    assert "AZURE_SPEECH_KEY" in mai and "AZURE_SPEECH_REGION" in mai
+
+
 def test_phrases_assemble_without_duplicates():
     async def go() -> tuple[str, list[str]]:
         seen: list[str] = []
