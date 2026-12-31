@@ -248,13 +248,15 @@ export class Conversation {
     else if (dir < 0 && this.view > 0) this.show(this.view - 1, pagesOf(this.replies[this.view - 1]) - 1)
   }
 
-  statusLine(now: number, o: { connected: boolean; pages: number }): string {
+  /** mic: the level bars (meter.ts), shown only while recording. */
+  statusLine(now: number, o: { connected: boolean; pages: number; mic?: string }): string {
     const secs = (from: number) => Math.max(0, Math.floor((now - from) / 1000))
     let line: string
     switch (this.mode) {
       case 'listening': {
         const s = secs(this.listenSince)
         line = `● REC ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+        if (o.mic) line += ` ${o.mic}`
         break
       }
       case 'transcribing': line = `▷ Transcribing ${secs(this.askedAt)}s`; break
