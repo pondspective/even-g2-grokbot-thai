@@ -144,3 +144,25 @@ def test_claude_routine_token_also_read_from_claude_routine_api_key(monkeypatch)
     assert Settings().claude_routine_token == "from-alias"
     monkeypatch.setenv("CLAUDE_ROUTINE_TOKEN", "from-main-name")
     assert Settings().claude_routine_token == "from-main-name"  # the documented name wins
+
+
+@pytest.mark.asyncio
+async def test_a_held_question_goes_to_the_bot_picked_when_it_was_recorded(monkeypatch):
+    url_box: dict = {}
+    routine = Routine(lambda: url_box["url"])
+    port = free_port()
+    async with running(monkeypatch, routine.app, port, **claude_env(port)) as (url, rport, _, _):
+        url_box["url"] = url
+        async with connect(rport) as ws:
+            assert (await recv(ws))["confirm"] is True
+            await ws.send(json.dumps({"type": "start", "bot": "xai", "confirm": True, "utt": 7}))
+            for _ in range(5):
+                await ws.send(b"\x00\x00" * 1600)
+            await ws.send(json.dumps({"type": "stop"}))
+            hold = (await recv_until(ws, "hold"))[-1]
+            assert hold["utt"] == 7
+
+            await ws.send(json.dumps({"type": "confirm", "msg_id": hold["msg_id"]}))
+            reply = (await recv_until(ws, "reply"))[-1]
+            assert (reply["msg_id"], reply["via"]) == (hold["msg_id"], "xai")
+            assert routine.calls == []  # not Claude, the relay default

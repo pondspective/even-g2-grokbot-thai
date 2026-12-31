@@ -13,14 +13,20 @@ WebSocket protocol with the app
                  and live_stt (grok|mai|off). Omit either to keep the relay default.
                  live_stt "off" skips live text and uses the final pass only.
                  voiceprint (with voice_min): only speech that sounds like it is transcribed (voice.py).
+                 confirm true (with utt, the app's number for this recording): send the transcript as
+                 "hold" and wait for "confirm" before anything goes to the Bot.
   app -> relay   {"type":"stop"}   end it; transcript goes to Grok Bot
   app -> relay   {"type":"cancel"} drop it
+  app -> relay   {"type":"confirm","msg_id"} send the held question. Answered with "expired" if it is
+                 gone: dropped, over CONFIRM_LIMIT_S old, or held for another connection.
+  app -> relay   {"type":"drop","msg_id"}    forget the held question
   app -> relay   {"type":"enroll"} begin a voice sample, {"type":"enroll_stop"} end it. Answered with
                  {"type":"voiceprint","voiceprint"} or {"type":"voiceprint","error":"too_short"|"mixed"|...}
   app -> relay   {"type":"last"}   send the recent replies again, oldest first (after a reconnect)
   app -> relay   {"type":"ping"}   answered with {"type":"pong"}
   relay -> app   {"type":"voice","kept_ms","dropped_ms","min","scores"} after a voice-matched recording
-  relay -> app   {"type":"ready","voice":bool} | {"type":"partial","text"} | {"type":"sent","msg_id","text"}
+  relay -> app   {"type":"ready","voice":bool,"confirm":true} | {"type":"partial","text"} | {"type":"sent","msg_id","text"}
+                 {"type":"hold","msg_id","text","utt"} | {"type":"expired","msg_id"}
                  {"type":"status","text"} | {"type":"reply","msg_id","text","via","question"?} | {"type":"error","message"}
 """
 
@@ -35,6 +41,7 @@ import logging
 import time
 import uuid
 import zipfile
+from dataclasses import dataclass, field
 
 import httpx
 import numpy as np
@@ -67,6 +74,19 @@ OFFLINE = "Glasses are offline. Saved, but it may be lost: also post this in the
 MAX_UTTERANCE_BYTES = 16000 * 2 * 300  # 5 minutes of PCM16 mono
 MAX_SAMPLE_BYTES = 16000 * 2 * 60  # a voice sample: one minute
 MIN_UTTERANCE_BYTES = 16000 * 2 // 4  # under 0.25 s is not worth a Paxa call
+# A held question can be confirmed this long. The app gives up sooner (HOLD_MAX_MS in convo.ts); this
+# also stops a confirm that sat in a slow network.
+CONFIRM_LIMIT_S = 20.0
+
+
+@dataclass
+class Held:
+    """A transcript the glasses are showing. Nothing reaches the Bot unless the app confirms it."""
+
+    text: str
+    session_id: str
+    bot: str  # who gets it once confirmed, picked when the recording started
+    since: float = field(default_factory=time.monotonic)
 
 
 def _same(a: str, b: str) -> bool:
@@ -87,6 +107,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     asked_bot: dict[str, str] = {}  # msg_id -> bot, so a second reply to the same question is labelled right
     hub = Hub()
+    held: dict[str, Held] = {}  # msg_id -> question waiting for the app's "confirm"
     http = httpx.AsyncClient()
     chat = GrokChat(s, http) if s.bot_ready("grokchat") else None
     usage = widget.Usage()
@@ -241,6 +262,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         hub.add(sid, send)
         await send({"type": "ready", "bot_mode": s.bot_mode, "final_stt": s.final_stt, "live_stt": s.live_engine(),
                          "voice": voice.available(),
+                         "confirm": True,
                          "engines": {n: s.keyed(n) for n in ("mai", "paxa", "gpt")}, "bots": s.bots()})
         await hub.flush(send)
         stt: SttSession | MaiLiveSession | None = None
@@ -251,6 +273,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         raw_pcm: bytearray | None = None  # the same before voice matching; only while that is on
         matcher: voice.VoiceFilter | None = None
         sample_pcm: bytearray | None = None  # a voice sample being recorded
+        hold_utt: int | None = None  # the app wants to confirm this utterance; its number for it
 
         async def on_text(text: str) -> None:
             await send({"type": "partial", "text": text})
@@ -301,7 +324,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await send({"type": "partial", "text": grok_text})
             # The Paxa call takes a moment; run it outside the receive loop.
             asyncio.create_task(finalize(sid, grok_text, grok_error, bytes(pcm or b""), engine_pick, bot_pick,
-                                         bytes(raw) if raw is not None else None, match.report() if match else None))
+                                         bytes(raw) if raw is not None else None, match.report() if match else None,
+                                         hold_utt))
 
         try:
             while True:
@@ -340,6 +364,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     pick = data.get("final_stt")
                     engine_pick = pick if isinstance(pick, str) and pick in ("mai", "paxa", "gpt", "grok") else None
                     bot_pick = data.get("bot") if isinstance(data.get("bot"), str) else None
+                    utt = data.get("utt")
+                    hold_utt = (utt if isinstance(utt, int) else 0) if data.get("confirm") is True else None
                     raw_live = data.get("live_stt")
                     live_for_utt = s.live_engine(raw_live if isinstance(raw_live, str) else None)
                     # Off: keep the clip for the final pass and do not open a streaming session.
@@ -378,6 +404,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         await send({"type": "voiceprint", "voiceprint": voice.encode_print(made)})
                     except voice.VoiceError as exc:
                         await send({"type": "voiceprint", "error": str(exc)})
+                elif kind in ("confirm", "drop"):
+                    msg_id = str(data.get("msg_id"))
+                    question = held.get(msg_id)
+                    mine = question is not None and question.session_id == sid
+                    if mine:
+                        del held[msg_id]
+                    if kind == "drop":
+                        continue
+                    if mine and time.monotonic() - question.since <= CONFIRM_LIMIT_S:
+                        usage.add_chat()
+                        # Outside the receive loop: plain Grok answers inside this call.
+                        asyncio.create_task(route_to_bot(sid, msg_id, question.text, question.bot))
+                    else:
+                        await send({"type": "expired", "msg_id": msg_id})
                 elif kind == "last":
                     for msg_id in list(hub.recent):
                         # Look it up now: a follow-up may have replaced it while the one before was being sent.
@@ -391,6 +431,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if stt is not None:
                 await stt.close()
             hub.remove(sid)
+            for msg_id in [m for m, q in held.items() if q.session_id == sid]:
+                del held[msg_id]  # nobody can see it any more
 
     def voice_filter(start: dict) -> voice.VoiceFilter:
         if not voice.available():
@@ -412,10 +454,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     async def finalize(sid: str, grok_text: str, grok_error: str, pcm: bytes, pick: str | None = None,
                        bot_pick: str | None = None, raw: bytes | None = None,
-                       voice_report: dict | None = None) -> None:
+                       voice_report: dict | None = None, hold_utt: int | None = None) -> None:
         """Pick the final transcript (MAI on the whole clip, then Paxa, else Grok) and hand it to the bot.
 
         raw: the clip before voice matching, which is what the recordings keep (to tune the threshold).
+        With hold_utt the app gets the text first, and only its "confirm" hands it to the bot.
         """
         text, engine, final_text, final_error = grok_text, "grok", "", ""
         engine_used, errors = "", {}
@@ -456,6 +499,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         bot_name = s.bot_for(bot_pick)
         if bot_pick and bot_pick != bot_name:
             log.warning("Bot %r picked on the phone is not set up on this relay; using %s", bot_pick, bot_name)
+        if hold_utt is not None:
+            if sid not in hub._sessions:  # noqa: SLF001 - the link dropped meanwhile: nobody saw the text
+                log.info("Link dropped before %s could be shown: not sent", msg_id)
+                return
+            held[msg_id] = Held(text=text, session_id=sid, bot=bot_name)
+            await notify(sid, {"type": "hold", "msg_id": msg_id, "text": text, "stt": engine, "utt": hold_utt})
+            return
         await notify(sid, {"type": "sent", "msg_id": msg_id, "text": text, "stt": engine, "bot": bot_name})
         usage.add_chat()
         await route_to_bot(sid, msg_id, text, bot_name)
