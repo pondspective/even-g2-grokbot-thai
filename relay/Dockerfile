@@ -6,6 +6,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends libasound2 libs
  && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+COPY tools/fetch_voice_models.py ./tools/
+RUN python tools/fetch_voice_models.py  # voice matching ("Only my voice")
 COPY relay ./relay
 COPY server.py .
 # Cloud Run sets $PORT; App Runner / EC2 use 8080 by default.

@@ -12,11 +12,15 @@ WebSocket protocol with the app
   app -> relay   {"type":"start"}  begin an utterance. Optional final_stt (mai|paxa|gpt|grok)
                  and live_stt (grok|mai|off). Omit either to keep the relay default.
                  live_stt "off" skips live text and uses the final pass only.
+                 voiceprint (with voice_min): only speech that sounds like it is transcribed (voice.py).
   app -> relay   {"type":"stop"}   end it; transcript goes to Grok Bot
   app -> relay   {"type":"cancel"} drop it
+  app -> relay   {"type":"enroll"} begin a voice sample, {"type":"enroll_stop"} end it. Answered with
+                 {"type":"voiceprint","voiceprint"} or {"type":"voiceprint","error":"too_short"|"mixed"|...}
   app -> relay   {"type":"last"}   send the recent replies again, oldest first (after a reconnect)
   app -> relay   {"type":"ping"}   answered with {"type":"pong"}
-  relay -> app   {"type":"ready"} | {"type":"partial","text"} | {"type":"sent","msg_id","text"}
+  relay -> app   {"type":"voice","kept_ms","dropped_ms","min","scores"} after a voice-matched recording
+  relay -> app   {"type":"ready","voice":bool} | {"type":"partial","text"} | {"type":"sent","msg_id","text"}
                  {"type":"status","text"} | {"type":"reply","msg_id","text","via","question"?} | {"type":"error","message"}
 """
 
@@ -33,13 +37,14 @@ import uuid
 import zipfile
 
 import httpx
+import numpy as np
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel
 
-from . import azure_mai, bot, openai_stt, paxa, widget
+from . import azure_mai, bot, openai_stt, paxa, voice, widget
 from .grokchat import GrokChat
 from .mai_live import MaiLiveSession
 from .config import Settings
@@ -57,6 +62,7 @@ class ReplyIn(BaseModel):
 
 MAX_REPLY_CHARS = 1200  # the glasses show about 4 short pages; longer replies get cut
 MAX_UTTERANCE_BYTES = 16000 * 2 * 300  # 5 minutes of PCM16 mono
+MAX_SAMPLE_BYTES = 16000 * 2 * 60  # a voice sample: one minute
 MIN_UTTERANCE_BYTES = 16000 * 2 // 4  # under 0.25 s is not worth a Paxa call
 
 
@@ -192,21 +198,55 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         hub.add(sid, send)
         await send({"type": "ready", "bot_mode": s.bot_mode, "final_stt": s.final_stt, "live_stt": s.live_engine(),
+                         "voice": voice.available(),
                          "engines": {n: s.keyed(n) for n in ("mai", "paxa", "gpt")}})
         stt: SttSession | MaiLiveSession | None = None
         engine_pick: str | None = None  # final-pass engine chosen on the phone, per utterance
         live_for_utt = s.live_engine()  # streaming model for the utterance in progress
         utt_pcm: bytearray | None = None  # whole utterance, for the final pass and recordings
+        raw_pcm: bytearray | None = None  # the same before voice matching; only while that is on
+        matcher: voice.VoiceFilter | None = None
+        sample_pcm: bytearray | None = None  # a voice sample being recorded
 
         async def on_text(text: str) -> None:
             await send({"type": "partial", "text": text})
 
+        async def take_audio(audio: bytes) -> None:
+            """Audio that may be transcribed: keep it for the final pass and stream it to the live STT."""
+            nonlocal stt
+            if not audio:
+                return
+            if utt_pcm is not None and len(utt_pcm) < MAX_UTTERANCE_BYTES:
+                utt_pcm.extend(audio)
+            if stt is not None:
+                try:
+                    await stt.feed(audio)
+                except Exception as exc:  # noqa: BLE001 - Paxa can still save the turn
+                    log.warning("Live STT (%s) dropped mid-utterance: %s", live_for_utt, exc)
+                    await stt.close()
+                    stt = None
+
         async def finish_utterance() -> None:
-            nonlocal stt, utt_pcm, engine_pick
+            nonlocal stt, utt_pcm, raw_pcm, matcher, engine_pick
+            match, matcher = matcher, None
+            if match is not None:
+                await take_audio(await asyncio.to_thread(match.flush))
             session, stt = stt, None
             pcm, utt_pcm = utt_pcm, None
+            raw, raw_pcm = raw_pcm, None
             if session is None and not pcm:
                 return
+            if match is not None:
+                report = match.report()
+                log.info("Voice match: kept %d ms, dropped %d ms, scores %s",
+                         match.kept_ms, match.dropped_ms, report["scores"])
+                await send(report)
+                if not match.kept_ms:
+                    if session is not None:
+                        await session.close()
+                    record(uuid.uuid4().hex[:12], bytes(raw or b""), voice=report)
+                    await send({"type": "status", "text": "ไม่ได้ยินเสียงของคุณ"})  # "Did not hear your voice"
+                    return
             grok_text, grok_error = "", ""
             if session is not None:
                 try:
@@ -216,7 +256,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if grok_text:
                 await send({"type": "partial", "text": grok_text})
             # The Paxa call takes a moment; run it outside the receive loop.
-            asyncio.create_task(finalize(sid, grok_text, grok_error, bytes(pcm or b""), engine_pick))
+            asyncio.create_task(finalize(sid, grok_text, grok_error, bytes(pcm or b""), engine_pick,
+                                         bytes(raw) if raw is not None else None, match.report() if match else None))
 
         try:
             while True:
@@ -224,15 +265,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if msg["type"] == "websocket.disconnect":
                     break
                 if msg.get("bytes") is not None:
-                    if utt_pcm is not None and len(utt_pcm) < MAX_UTTERANCE_BYTES:
-                        utt_pcm.extend(msg["bytes"])
-                    if stt is not None:
-                        try:
-                            await stt.feed(msg["bytes"])
-                        except Exception as exc:  # noqa: BLE001 - Paxa can still save the turn
-                            log.warning("Live STT (%s) dropped mid-utterance: %s", live_for_utt, exc)
-                            await stt.close()
-                            stt = None
+                    audio = msg["bytes"]
+                    if sample_pcm is not None:
+                        if len(sample_pcm) < MAX_SAMPLE_BYTES:
+                            sample_pcm.extend(audio)
+                    elif matcher is None:
+                        await take_audio(audio)
+                    elif raw_pcm is not None and len(raw_pcm) < MAX_UTTERANCE_BYTES:
+                        raw_pcm.extend(audio)
+                        await take_audio(await asyncio.to_thread(matcher.feed, audio))
                     continue
                 try:
                     data = json.loads(msg.get("text") or "{}")
@@ -243,7 +284,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if stt is not None:
                         await stt.close()
                         stt = None
-                    utt_pcm = bytearray()
+                    utt_pcm, raw_pcm, matcher, sample_pcm = bytearray(), None, None, None
+                    if "voiceprint" in data:
+                        try:
+                            matcher = await asyncio.to_thread(voice_filter, data)
+                            raw_pcm = bytearray()
+                        except voice.VoiceError as exc:  # never fall back to transcribing everyone
+                            utt_pcm = None
+                            await send({"type": "error", "message": f"Voice matching: {exc}"})
+                            continue
                     pick = data.get("final_stt")
                     engine_pick = pick if isinstance(pick, str) and pick in ("mai", "paxa", "gpt", "grok") else None
                     raw_live = data.get("live_stt")
@@ -272,7 +321,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 elif kind == "cancel":
                     if stt is not None:
                         await stt.close()
-                    stt, utt_pcm = None, None
+                    stt, utt_pcm, raw_pcm, matcher, sample_pcm = None, None, None, None, None
+                elif kind == "enroll":
+                    sample_pcm = bytearray()
+                elif kind == "enroll_stop":
+                    sample, sample_pcm = bytes(sample_pcm or b""), None
+                    try:
+                        if not voice.available():
+                            raise voice.VoiceError("unavailable")
+                        made = await asyncio.to_thread(lambda: voice.enroll(voice.load_engine(), sample))
+                        await send({"type": "voiceprint", "voiceprint": voice.encode_print(made)})
+                    except voice.VoiceError as exc:
+                        await send({"type": "voiceprint", "error": str(exc)})
                 elif kind == "last":
                     for msg_id in list(hub.recent):
                         # Look it up now: a follow-up may have replaced it while the one before was being sent.
@@ -287,8 +347,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await stt.close()
             hub.remove(sid)
 
-    async def finalize(sid: str, grok_text: str, grok_error: str, pcm: bytes, pick: str | None = None) -> None:
-        """Pick the final transcript (MAI on the whole clip, then Paxa, else Grok) and hand it to the bot."""
+    def voice_filter(start: dict) -> voice.VoiceFilter:
+        if not voice.available():
+            raise voice.VoiceError("this relay has no voice models")
+        engine, low = voice.load_engine(), start.get("voice_min")
+        voiceprint = voice.decode_print(start["voiceprint"])
+        if voiceprint.shape != engine.embed(np.ones(voice.RATE, dtype="<i2")).shape:
+            raise voice.VoiceError("the voice sample is from another model, record it again")
+        ok = isinstance(low, (int, float)) and 0 < low < 1
+        return voice.VoiceFilter(engine, voiceprint, float(low) if ok else voice.DEFAULT_MIN)
+
+    def record(msg_id: str, pcm: bytes, **details) -> None:
+        """Keep a clip for GET /debug/recordings.zip, when RECORD_LAST is on."""
+        if s.record_last > 0 and pcm:
+            recordings.append({"msg_id": msg_id, "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                               "seconds": round(len(pcm) / 32000, 2), "grok_stream": "", "final": "", **details,
+                               "pcm": pcm})
+            del recordings[: max(0, len(recordings) - s.record_last)]
+
+    async def finalize(sid: str, grok_text: str, grok_error: str, pcm: bytes, pick: str | None = None,
+                       raw: bytes | None = None, voice_report: dict | None = None) -> None:
+        """Pick the final transcript (MAI on the whole clip, then Paxa, else Grok) and hand it to the bot.
+
+        raw: the clip before voice matching, which is what the recordings keep (to tune the threshold).
+        """
         text, engine, final_text, final_error = grok_text, "grok", "", ""
         engine_used, errors = "", {}
         chain = s.final_chain_for(pick)
@@ -314,15 +396,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if pcm:
             usage.add_audio(len(pcm) / 32000)  # PCM16 mono 16 kHz
         msg_id = uuid.uuid4().hex[:12]
-        if s.record_last > 0 and pcm:
-            recordings.append({
-                "msg_id": msg_id, "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "seconds": round(len(pcm) / 32000, 2),
-                "grok_stream": grok_text, "final_engine": engine_used or (pick or s.final_stt), "final": final_text,
-                (engine_used or (pick or s.final_stt)): final_text,  # also under the engine's own name, for score_stt.py
-                "errors": {"grok": grok_error, **errors},
-                "pcm": pcm,
-            })
-            del recordings[: max(0, len(recordings) - s.record_last)]
+        used = engine_used or (pick or s.final_stt)
+        record(msg_id, raw if raw is not None else pcm, **{
+            "grok_stream": grok_text, "final_engine": used, "final": final_text,
+            used: final_text,  # also under the engine's own name, for score_stt.py
+            "errors": {"grok": grok_error, **errors},
+            **({"voice": voice_report} if voice_report else {}),
+        })
         if not text:
             await notify(sid, {"type": "error", "message": grok_error or final_error} if (grok_error or final_error)
                          else {"type": "status", "text": "ไม่ได้ยินเสียงพูด"})  # "Heard nothing"
