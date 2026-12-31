@@ -6,6 +6,7 @@
 // replies). Double tap cancels or goes back, and on the main screen exits (the glasses ask first).
 // "Cancel / back" in the system menu (tap then long press) cancels or goes back too, for when a
 // system shortcut owns double tap. "Close" in that menu always exits.
+// With "Time to stop a question" on, swipe, double tap or "Cancel / back" stops it for two seconds before it is sent.
 // What is on screen, and when a reply may take over, lives in convo.ts.
 
 import {
@@ -30,14 +31,14 @@ import {
   loadFonts, paginate, renderGray, samePixels, splitTiles, wrapText,
 } from './render'
 import { RelayClient, type RelayMessage } from './relay'
-import { Conversation, replyBody, type Reply } from './convo'
+import { Conversation, replyBody, type HeldAnswer, type Reply } from './convo'
 import { MicMeter } from './meter'
 import { parseHistory, serializeHistory } from './history'
 import { LIMIT, createLink } from './link'
 import { OthersMute } from './mute'
 import { SpeakerTags } from './speaker'
 import {
-  VOICE_MIN, asFinal, asLive, asOnlyMe, asVoiceMin, asVoiceprint, matchesVoice, startMessage, type DisplayMode, type Settings,
+  VOICE_MIN, asConfirm, asFinal, asLive, asOnlyMe, asVoiceMin, asVoiceprint, matchesVoice, startMessage, type DisplayMode, type Settings,
 } from './settings'
 
 // Every bridge call (drawing, mic, storage, page, exit) goes through this: one at a time, time-limited.
@@ -54,6 +55,7 @@ const DEFAULTS: Settings = {
   onlyMe: false,
   voiceprint: '',
   voiceMin: VOICE_MIN,
+  confirm: false,
 }
 const CFG_KEY = 'g2grok.settings'
 const HISTORY_KEY = 'g2grok.history'
@@ -76,6 +78,7 @@ async function loadSettings(bridge: EvenAppBridge): Promise<Settings> {
     return {
       ...merged, stt: asFinal(merged.stt), live: asLive(merged.live), onlyMe: asOnlyMe(merged.onlyMe),
       voiceprint: asVoiceprint(merged.voiceprint), voiceMin: asVoiceMin(merged.voiceMin),
+      confirm: asConfirm(merged.confirm),
     }
   } catch { return { ...DEFAULTS } }
 }
@@ -88,6 +91,11 @@ const T = {
   you: 'คุณ: ',
   offline: 'ยังเชื่อมต่อ relay ไม่ได้',
   linkLost: 'การเชื่อมต่อ relay หลุด แตะเพื่อพูดใหม่', // "Relay connection lost, tap to talk again"
+  swipeToStop: '» กำลังจะส่ง ปัดเพื่อหยุด', // "About to send, swipe to stop"
+  stopped: 'หยุดแล้ว ไม่ได้ส่งคำถามนี้', // "Stopped, this question was not sent"
+  tooLate: 'ไม่ได้ส่งคำถามนี้ เพราะช้าเกินไป แตะเพื่อพูดใหม่', // "Not sent, too late, tap to talk again"
+  left: 'ไม่ได้ส่งคำถามนี้ เพราะออกจากแอปก่อน', // "Not sent, you left the app first"
+  linkLostHeld: 'ไม่ได้ส่งคำถามนี้ เพราะการเชื่อมต่อ relay หลุด แตะเพื่อพูดใหม่', // "Not sent, relay connection lost, tap to talk again"
   noAnswer: 'การเชื่อมต่อเคยหลุดและยังไม่ได้คำตอบ แตะเพื่อถามใหม่', // "... and still no answer, tap to ask again"
   micFailed: 'เปิดไมค์ไม่ได้',
   noRelay: 'ตั้งค่า Relay URL และ token ในแอปบนมือถือก่อน',
@@ -107,6 +115,7 @@ const TEXT_X = 8 // left edge of the header and footer text
 const MENU_BACK_ID = 1
 // A recording younger than this when the menu opens came from the menu gesture itself (guess, not measured).
 const MENU_GESTURE_MS = 1500
+const HOLD_TICK_MS = 200 // how often a held question's two seconds are checked
 const appMenu = () => new MenuContainerProperty({
   menuItems: [new MenuItemProperty({ itemName: 'Cancel / back', itemID: MENU_BACK_ID })],
 })
@@ -231,6 +240,7 @@ async function main() {
   bindSttPicker(bridge, settings, sttInfo)
   bindLivePicker(bridge, settings, sttInfo)
   bindOnlyMe(bridge, settings)
+  const confirmUi = bindConfirm(bridge, settings)
   // Nothing to connect to yet: show the settings menu instead of a bare page.
   if (!settings.relayUrl || !settings.token) openSettings()
   // Also covers a token that came from VITE_RELAY_TOKEN and was never saved through the form.
@@ -243,6 +253,7 @@ async function main() {
   const ctx = canvas.getContext('2d', { willReadFrequently: true })!
   document.getElementById('preview')?.appendChild(canvas) // phone shows what the glasses show
 
+  let relayHolds: boolean | undefined // the relay can hold a question for "swipe to stop"; undefined until it says
   let relayMatches = false // the relay can match voices (voice.py)
   const voiceUi = bindVoice(bridge, settings, {
     ready: () => !!relay?.connected && !listening,
@@ -330,6 +341,9 @@ async function main() {
       case 'listening': return { ...status, body: convo.transcript || T.speakNow }
       case 'transcribing':
       case 'waiting': return { ...status, body: T.you + convo.question }
+      // Also in the big text: on the glasses, a change in the small status line alone went unnoticed.
+      case 'confirm': return { ...status, body: `${T.you}${convo.question}\n\n${T.swipeToStop}` }
+      case 'stopped': return { ...status, body: `${convo.errorText}\n\n${T.you}${convo.question}` }
       case 'reply': return { ...status, body: '', lines: pages[Math.min(convo.page, pages.length - 1)] ?? [] }
       case 'error': return { ...status, body: convo.errorText }
       default: return { ...status, body: T.tapToTalk }
@@ -338,6 +352,8 @@ async function main() {
 
   async function drawOnce(statusOnly: boolean) {
     const m = model()
+    const heldId = convo.heldId // the question in this frame, if it can be stopped
+    let failed = false
     const dark = convo.asleep // black emits no light on the G2: as good as display off
     // The header and footer are text, not part of the image tiles, so dark blanks them as well.
     if (dark) { m.header = ' '; m.footer = ' ' }
@@ -345,7 +361,9 @@ async function main() {
     await setText(HEADER_ID, 'header', m.header)
     if (statusOnly) return
     if (settings.display === 'text') {
-      await setText(BODY_ID, 'body', dark ? ' ' : m.lines ? m.lines.join('\n') : m.body)
+      const body = dark ? ' ' : m.lines ? m.lines.join('\n') : m.body
+      await setText(BODY_ID, 'body', body)
+      if (heldId && sentText.get(BODY_ID) === body) convo.confirmShown(heldId, Date.now())
       return
     }
     await setText(FOOTER_ID, 'footer', m.footer)
@@ -365,9 +383,10 @@ async function main() {
       const res = await link(`tile ${i}`, LIMIT.image, () => bridge.updateImageRawData(new ImageRawDataUpdate({
         containerID: TILE_BASE_ID + i, containerName: `tile-${i}`, imageData: tiles[i].pixels,
       }))).catch(e => `${e}`)
-      if (res !== ImageRawDataUpdateResult.success) { log(`tile ${i} failed: ${res}`); sentTiles[i] = undefined; continue }
+      if (res !== ImageRawDataUpdateResult.success) { log(`tile ${i} failed: ${res}`); sentTiles[i] = undefined; failed = true; continue }
       sentTiles[i] = tiles[i].pixels
     }
+    if (heldId && !failed) convo.confirmShown(heldId, Date.now())
   }
 
   /** statusOnly: skip the body and hints. The mic bars use it, so they never render or retry image tiles. */
@@ -387,11 +406,27 @@ async function main() {
 
   // ---- relay
   let relay: RelayClient | undefined
+
+  // ---- "swipe to stop": the relay holds the question until we confirm it (convo.ts)
+  let holdTimer: ReturnType<typeof setInterval> | undefined
+  /** Pass the decision on. A "drop" that gets lost is harmless: without a "confirm" nothing is sent. */
+  function answerHeld(a: HeldAnswer | undefined): boolean {
+    if (!convo.heldId) clearInterval(holdTimer)
+    if (!a) return false
+    log(a.type === 'confirm' ? `not stopped, sent: ${convo.question}` : `not sent: ${convo.question}`)
+    if (!relay?.sendJson(a) && a.type === 'confirm') convo.expired(a.msg_id, T.linkLostHeld)
+    draw()
+    return true
+  }
+  /** Returns true when there was a question to stop, so the gesture has done its job. */
+  const stopHeld = () => answerHeld(convo.stopHeld(T.stopped, Date.now()))
   const onRelay = (m: RelayMessage) => {
     switch (m.type) {
       case 'ready':
         sttInfo.ready(m.final_stt, m.live_stt)
         relayMatches = m.voice === true
+        relayHolds = m.confirm === true
+        confirmUi.relay(relayHolds)
         voiceUi.render()
         relay?.sendJson({ type: 'last' }) // send again what we may have missed; repeats are ignored below
         break
@@ -403,6 +438,23 @@ async function main() {
         sttInfo.used(m.stt ?? 'grok')
         convo.sent(m.msg_id, m.text) // final text (MAI's whole-clip pass, Paxa as 2nd choice)
         log(`sent (${m.stt ?? 'grok'}): ${m.text}`)
+        draw()
+        break
+      case 'hold':
+        sttInfo.used(m.stt ?? 'grok')
+        if (!convo.hold(m.msg_id, m.text, m.utt, Date.now())) {
+          log(`dropped, you had moved on: ${m.text}`)
+          relay?.sendJson({ type: 'drop', msg_id: m.msg_id })
+          draw()
+          break
+        }
+        clearInterval(holdTimer)
+        holdTimer = setInterval(() => answerHeld(convo.confirmTick(Date.now(), T.tooLate)), HOLD_TICK_MS)
+        draw()
+        break
+      case 'expired':
+        log(`relay did not send ${m.msg_id}: too late`)
+        convo.expired(m.msg_id, T.tooLate)
         draw()
         break
       case 'reply':
@@ -433,8 +485,8 @@ async function main() {
     relay = new RelayClient(settings.relayUrl, settings.token, onRelay, ok => {
       log(ok ? 'relay connected' : 'relay disconnected')
       sttInfo.connection(ok)
-      if (!ok) { relayMatches = false; voiceUi.linkLost() }
-      if (!ok && convo.linkLost(T.linkLost)) void stopListening(false)
+      if (!ok) { relayMatches = false; relayHolds = undefined; confirmUi.relay(undefined); voiceUi.linkLost() }
+      if (!ok && convo.linkLost(T.linkLost, T.linkLostHeld)) void stopListening(false)
       draw()
     })
     relay.connect()
@@ -455,7 +507,11 @@ async function main() {
   // ---- mic
   async function startListening() {
     if (listening || voiceUi.busy) return
-    if (!relay?.connected) { convo.fail(T.offline); draw(); return }
+    // Not "send now": the menu gesture is tap then long press, and its tap must not send what you want to stop.
+    if (convo.heldId) return
+    // Just connected and not known yet whether it can hold a question: do not send one without the window.
+    const unknown = settings.confirm && relayHolds === undefined
+    if (!relay?.connected || unknown) { convo.fail(T.offline); draw(); return }
     listenStartedAt = Date.now()
     convo.start(listenStartedAt)
     meter = new MicMeter()
@@ -463,7 +519,7 @@ async function main() {
     othersMute = settings.onlyMe && !matchesVoice(settings, relayMatches) ? new OthersMute() : undefined
     listening = true
     draw()
-    relay.sendJson(startMessage(settings, relayMatches))
+    relay.sendJson(startMessage(settings, relayMatches, { utt: convo.utterance, relayHolds: relayHolds === true }))
     const source = settings.mic === 'phone' ? AudioInputSource.Phone : AudioInputSource.Glasses
     const ok = await link('mic on', LIMIT.mic, () => bridge.audioControl(true, source))
       .catch(e => { log(`${e}`); return false })
@@ -499,6 +555,7 @@ async function main() {
   // The menu item never exits: the system menu already has "Close" right below it.
   function cancelOrBack(from: 'doubleTap' | 'menu') {
     if (listening) { void stopListening(false); return }
+    if (stopHeld()) return
     if (convo.back() && from === 'doubleTap') {
       void link('exit prompt', LIMIT.exit, () => bridge.shutDownPageContainer(1))
         .then(ok => log(`exit prompt: ${ok}`), e => log(`${e}`))
@@ -543,11 +600,13 @@ async function main() {
         void stopListening()
         break
       case OsEventTypeList.SCROLL_BOTTOM_EVENT:
-        convo.scroll(1, pageCount)
+        if (stopHeld()) break
+        convo.scroll(1, pageCount, Date.now())
         draw()
         break
       case OsEventTypeList.SCROLL_TOP_EVENT:
-        convo.scroll(-1, pageCount)
+        if (stopHeld()) break
+        convo.scroll(-1, pageCount, Date.now())
         draw()
         break
       case OsEventTypeList.DOUBLE_CLICK_EVENT:
@@ -557,6 +616,7 @@ async function main() {
         // Also sent when the menu opens. If its "tap then long press" reached us as a tap or a press,
         // we just opened the mic by mistake: drop that recording silently, so "Cancel / back" steps back.
         if (listening && Date.now() - listenStartedAt < MENU_GESTURE_MS) void stopListening(false)
+        convo.screenEntered(Date.now()) // the menu covers a held question, so its two seconds wait
         sentTiles = [] // the glasses may have dropped our pixels and text while we were away
         sentText = new Map()
         draw()
@@ -564,6 +624,9 @@ async function main() {
       case OsEventTypeList.FOREGROUND_EXIT_EVENT:
       case OsEventTypeList.ABNORMAL_EXIT_EVENT:
       case OsEventTypeList.SYSTEM_EXIT_EVENT:
+        // FOREGROUND_EXIT also comes when the menu closes; the other two always mean the app is gone.
+        answerHeld(type === OsEventTypeList.FOREGROUND_EXIT_EVENT
+          ? convo.screenExited(Date.now(), T.left) : convo.closed(Date.now(), T.left))
         void stopListening(false)
         void voiceUi.stop(false)
         break
@@ -629,6 +692,23 @@ function bindOnlyMe(bridge: EvenAppBridge, s: Settings) {
     s.onlyMe = box.checked
     saveChoice(bridge, s)
   })
+}
+
+/** Home-page checkbox for the "swipe to stop" window: applies to the next recording, no restart. */
+function bindConfirm(bridge: EvenAppBridge, s: Settings) {
+  const box = document.getElementById('confirm') as HTMLInputElement | null
+  const warn = document.getElementById('confirm-warn')
+  let holds: boolean | undefined // undefined: not connected, so not known
+  const render = () => { if (warn) warn.hidden = !(s.confirm && holds === false) }
+  if (box) {
+    box.checked = s.confirm
+    box.addEventListener('change', () => {
+      s.confirm = box.checked
+      saveChoice(bridge, s)
+      render()
+    })
+  }
+  return { relay(can: boolean | undefined) { holds = can; render() } }
 }
 
 const SAMPLE_MS = 15_000

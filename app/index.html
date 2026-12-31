@@ -28,6 +28,8 @@
       label.check { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; color: #eee; }
       label.check input { width: 20px; height: 20px; margin: 0; flex: none; }
       label.check small { display: block; color: #aaa; }
+      label.check small.warn { color: #f0b429; }
+      label.check small[hidden] { display: none; }
       #voice { margin: 0 0 12px; padding: 8px 10px; border: 1px solid #333; border-radius: 6px; font-size: 13px; display: grid; gap: 8px; }
       #voice p { margin: 0; }
       #voice-text { font-size: 16px; line-height: 1.6; color: #eee; }
@@ -74,6 +76,10 @@
         <small>Higher blocks more of other people, but may cut more of you. The log shows the scores.</small>
       </label>
     </div>
+    <label class="check"><input id="confirm" type="checkbox" /> <span>Time to stop a question
+      <small>Shows each question for 2 seconds before it goes to the Bot. Swipe or double tap to stop it.</small>
+      <small id="confirm-warn" class="warn" role="status" hidden>The connected relay is too old for this: questions are sent at once.</small></span>
+    </label>
     <div id="stt">STT: connecting…</div>
     <div id="preview"></div>
     <dialog id="settings-menu" aria-labelledby="settings-title">

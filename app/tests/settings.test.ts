@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { VOICE_MIN, asFinal, asLive, asOnlyMe, asVoiceMin, asVoiceprint, matchesVoice, startMessage } from '../src/settings.ts'
+import {
+  VOICE_MIN, asConfirm, asFinal, asLive, asOnlyMe, asVoiceMin, asVoiceprint, matchesVoice, startMessage,
+} from '../src/settings.ts'
 
 test('start message omits engines left on the relay default', () => {
   assert.deepEqual(startMessage({ stt: '', live: '' }), { type: 'start' })
@@ -57,4 +59,16 @@ test('a stored strictness out of range or not a number falls back to the default
 test('a stored voice sample that is not text counts as none', () => {
   assert.equal(asVoiceprint('AACAPw=='), 'AACAPw==')
   for (const v of [undefined, null, 3, {}]) assert.equal(asVoiceprint(v), '')
+})
+
+test('the "swipe to stop" window is off unless it was saved as on', () => {
+  assert.equal(asConfirm(true), true)
+  for (const v of [undefined, null, false, 'true', 1]) assert.equal(asConfirm(v), false)
+})
+
+test('the window is asked for only when it is on and the relay can hold a question', () => {
+  const on = { stt: '', live: '', confirm: true } as const
+  assert.deepEqual(startMessage(on, false, { utt: 4, relayHolds: true }), { type: 'start', confirm: true, utt: 4 })
+  assert.deepEqual(startMessage(on, false, { utt: 4, relayHolds: false }), { type: 'start' })
+  assert.deepEqual(startMessage({ ...on, confirm: false }, false, { utt: 4, relayHolds: true }), { type: 'start' })
 })

@@ -122,6 +122,14 @@ voiceprint is saved only on your phone and goes to the relay with each recording
 **Delete sample** removes it. If some of your words are cut, lower **Strictness**. If other people get through,
 raise it. The log shows a score per half second.
 
+**Time to stop a question** (off by default): the glasses show the final transcript with `กำลังจะส่ง ปัดเพื่อหยุด`
+(about to send, swipe to stop) for 2 seconds before anything goes to the Bot. **Swipe**, **double tap** or **Cancel / back** stops it, and the
+glasses show `Not sent`. A tap does nothing in those 2 seconds, because the menu gesture starts with a tap.
+Opening the menu pauses the 2 seconds. The relay sends a question only after the app confirms it, so a lost
+connection, a sleeping phone or leaving the app means it is not sent. The time starts when the text is on the
+glasses, so each question takes about 2 seconds plus one screen change longer. It needs a relay with this
+feature; the phone page says so if yours is too old. Change `WINDOW_MS` in `app/src/convo.ts` to tune the time.
+
 **Screen sleep:** a reply stays on screen for 60 s after it arrives or after your last touch, then the
 screen goes dark. The app draws an all-black frame, and black emits no light on the G2. The SDK has no real
 display-off call. **Tap, swipe or double tap** to bring the same reply and page back; that touch does
