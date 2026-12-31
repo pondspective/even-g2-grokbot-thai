@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { asFinal, asLive, asOnlyMe, startMessage } from '../src/settings.ts'
+import { VOICE_MIN, asFinal, asLive, asOnlyMe, asVoiceMin, asVoiceprint, matchesVoice, startMessage } from '../src/settings.ts'
 
 test('start message omits engines left on the relay default', () => {
   assert.deepEqual(startMessage({ stt: '', live: '' }), { type: 'start' })
@@ -32,4 +32,29 @@ test('unknown stored values fall back to the relay default instead of being sent
 test('only my voice is off unless it was saved as on', () => {
   assert.equal(asOnlyMe(true), true)
   for (const v of [undefined, null, false, 'true', 1]) assert.equal(asOnlyMe(v), false)
+})
+
+const me = { stt: '', live: '', onlyMe: true, voiceprint: 'AACAPw==', voiceMin: 0.3 } as const
+
+test('the voice sample is sent only when "Only my voice" is on and the relay can match voices', () => {
+  assert.deepEqual(startMessage(me, true), { type: 'start', voiceprint: 'AACAPw==', voice_min: 0.3 })
+  assert.deepEqual(startMessage(me, false), { type: 'start' })
+  assert.deepEqual(startMessage({ ...me, onlyMe: false }, true), { type: 'start' })
+  assert.deepEqual(startMessage({ ...me, voiceprint: '' }, true), { type: 'start' })
+})
+
+test('without a sample or a relay that can match, "Only my voice" keeps using the speaker tags', () => {
+  assert.equal(matchesVoice(me, true), true)
+  assert.equal(matchesVoice(me, false), false)
+  assert.equal(matchesVoice({ ...me, voiceprint: '' }, true), false)
+})
+
+test('a stored strictness out of range or not a number falls back to the default', () => {
+  assert.equal(asVoiceMin(0.4), 0.4)
+  for (const v of [undefined, null, '0.4', 0, 1, NaN]) assert.equal(asVoiceMin(v), VOICE_MIN)
+})
+
+test('a stored voice sample that is not text counts as none', () => {
+  assert.equal(asVoiceprint('AACAPw=='), 'AACAPw==')
+  for (const v of [undefined, null, 3, {}]) assert.equal(asVoiceprint(v), '')
 })

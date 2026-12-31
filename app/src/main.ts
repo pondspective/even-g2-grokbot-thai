@@ -36,7 +36,9 @@ import { parseHistory, serializeHistory } from './history'
 import { LIMIT, createLink } from './link'
 import { OthersMute } from './mute'
 import { SpeakerTags } from './speaker'
-import { asFinal, asLive, asOnlyMe, startMessage, type DisplayMode, type Settings } from './settings'
+import {
+  VOICE_MIN, asFinal, asLive, asOnlyMe, asVoiceMin, asVoiceprint, matchesVoice, startMessage, type DisplayMode, type Settings,
+} from './settings'
 
 // Every bridge call (drawing, mic, storage, page, exit) goes through this: one at a time, time-limited.
 const link = createLink()
@@ -50,6 +52,8 @@ const DEFAULTS: Settings = {
   stt: '',
   live: '',
   onlyMe: false,
+  voiceprint: '',
+  voiceMin: VOICE_MIN,
 }
 const CFG_KEY = 'g2grok.settings'
 const HISTORY_KEY = 'g2grok.history'
@@ -69,7 +73,10 @@ async function loadSettings(bridge: EvenAppBridge): Promise<Settings> {
     const raw = await link('read settings', LIMIT.storage, () => bridge.getLocalStorage(CFG_KEY))
     const merged: Settings = raw ? { ...DEFAULTS, ...JSON.parse(raw) } : { ...DEFAULTS }
     // A stored value the app does not know (or an older build) falls back to the relay default.
-    return { ...merged, stt: asFinal(merged.stt), live: asLive(merged.live), onlyMe: asOnlyMe(merged.onlyMe) }
+    return {
+      ...merged, stt: asFinal(merged.stt), live: asLive(merged.live), onlyMe: asOnlyMe(merged.onlyMe),
+      voiceprint: asVoiceprint(merged.voiceprint), voiceMin: asVoiceMin(merged.voiceMin),
+    }
   } catch { return { ...DEFAULTS } }
 }
 
@@ -236,6 +243,13 @@ async function main() {
   const ctx = canvas.getContext('2d', { willReadFrequently: true })!
   document.getElementById('preview')?.appendChild(canvas) // phone shows what the glasses show
 
+  let relayMatches = false // the relay can match voices (voice.py)
+  const voiceUi = bindVoice(bridge, settings, {
+    ready: () => !!relay?.connected && !listening,
+    canMatch: () => relayMatches,
+    send: m => relay?.sendJson(m) ?? false,
+    log,
+  })
   const convo = new Conversation()
   // Chat history: restored now, saved after every change (see saveHistory), so a slip out of the app loses nothing.
   convo.restore(parseHistory(await link('read history', LIMIT.storage, () => bridge.getLocalStorage(HISTORY_KEY)).catch(() => undefined)))
@@ -251,7 +265,7 @@ async function main() {
   let listenStartedAt = 0
   let meter = new MicMeter() // a fresh one per recording
   let speakerTags = new SpeakerTags() // a fresh one per recording
-  let othersMute: OthersMute | undefined // same, and only when "Only my voice" is on
+  let othersMute: OthersMute | undefined // same, and only when "Only my voice" is on and the relay is not matching voices
 
   // Wrapped pages per reply text; a follow-up re-delivers a longer text, so key by text.
   const pageCache = new Map<string, string[][]>()
@@ -377,6 +391,8 @@ async function main() {
     switch (m.type) {
       case 'ready':
         sttInfo.ready(m.final_stt, m.live_stt)
+        relayMatches = m.voice === true
+        voiceUi.render()
         relay?.sendJson({ type: 'last' }) // send again what we may have missed; repeats are ignored below
         break
       case 'partial':
@@ -396,6 +412,12 @@ async function main() {
         log(`reply ${m.msg_id} via ${m.via}${listening ? ' (kept: recording)' : ''}`)
         draw()
         break
+      case 'voice':
+        log(`voice match (min ${m.min}): kept ${m.kept_ms} ms, dropped ${m.dropped_ms} ms; per 0.5 s: ${m.scores.map(s => s === null ? '-' : s.toFixed(2)).join(' ')}`)
+        break
+      case 'voiceprint':
+        voiceUi.result(m.voiceprint, m.error)
+        break
       case 'status':
         convo.status(m.text)
         draw()
@@ -411,6 +433,7 @@ async function main() {
     relay = new RelayClient(settings.relayUrl, settings.token, onRelay, ok => {
       log(ok ? 'relay connected' : 'relay disconnected')
       sttInfo.connection(ok)
+      if (!ok) { relayMatches = false; voiceUi.linkLost() }
       if (!ok && convo.linkLost(T.linkLost)) void stopListening(false)
       draw()
     })
@@ -431,16 +454,16 @@ async function main() {
 
   // ---- mic
   async function startListening() {
-    if (listening) return
+    if (listening || voiceUi.busy) return
     if (!relay?.connected) { convo.fail(T.offline); draw(); return }
     listenStartedAt = Date.now()
     convo.start(listenStartedAt)
     meter = new MicMeter()
     speakerTags = new SpeakerTags()
-    othersMute = settings.onlyMe ? new OthersMute() : undefined
+    othersMute = settings.onlyMe && !matchesVoice(settings, relayMatches) ? new OthersMute() : undefined
     listening = true
     draw()
-    relay.sendJson(startMessage(settings))
+    relay.sendJson(startMessage(settings, relayMatches))
     const source = settings.mic === 'phone' ? AudioInputSource.Phone : AudioInputSource.Glasses
     const ok = await link('mic on', LIMIT.mic, () => bridge.audioControl(true, source))
       .catch(e => { log(`${e}`); return false })
@@ -487,6 +510,7 @@ async function main() {
   // ---- input
   bridge.onEvenHubEvent(event => {
     if (event.audioEvent) {
+      if (voiceUi.recording) relay?.sendAudio(event.audioEvent.audioPcm)
       if (!listening) return
       const { audioPcm, speakerRole } = event.audioEvent
       relay?.sendAudio(othersMute ? othersMute.filter(speakerRole, audioPcm) : audioPcm)
@@ -541,6 +565,7 @@ async function main() {
       case OsEventTypeList.ABNORMAL_EXIT_EVENT:
       case OsEventTypeList.SYSTEM_EXIT_EVENT:
         void stopListening(false)
+        void voiceUi.stop(false)
         break
     }
   })
@@ -606,6 +631,102 @@ function bindOnlyMe(bridge: EvenAppBridge, s: Settings) {
   })
 }
 
+const SAMPLE_MS = 15_000
+const SAMPLE_ERRORS: Record<string, string> = {
+  too_short: 'Not enough speech. Read the text aloud until the time is up.',
+  mixed: 'That sounded like more than one voice. Try again somewhere quieter.',
+  unavailable: 'This relay cannot match voices.',
+}
+
+/** Home-page voice sample for "Only my voice". The relay turns it into a voiceprint, which is saved only on this phone. */
+function bindVoice(bridge: EvenAppBridge, s: Settings, o: {
+  ready: () => boolean; canMatch: () => boolean; send: (m: object) => boolean; log: (s: string) => void
+}) {
+  const el = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
+  const status = el('voice-status'), text = el('voice-text')
+  const record = el<HTMLButtonElement>('voice-record'), forget = el<HTMLButtonElement>('voice-forget')
+  const min = el<HTMLInputElement>('voice-min'), minOut = el('voice-min-out')
+  let state: 'idle' | 'opening' | 'recording' | 'closing' | 'waiting' = 'idle'
+  let note = ''
+  let endsAt = 0
+  let timer: ReturnType<typeof setInterval> | undefined
+
+  function render() {
+    const busy = state !== 'idle'
+    text.hidden = !busy || state === 'waiting'
+    record.disabled = busy || !o.canMatch()
+    forget.hidden = !s.voiceprint
+    forget.disabled = busy
+    minOut.textContent = s.voiceMin.toFixed(2)
+    status.textContent = state === 'recording' ? `Read this aloud: ${Math.max(0, Math.ceil((endsAt - Date.now()) / 1000))} s left`
+      : state === 'opening' ? 'Opening the microphone…'
+      : busy ? 'Checking the sample…'
+      : note || (s.voiceprint ? 'Voice sample saved on this phone.' : 'No voice sample yet: other people are muted less reliably.')
+        + (o.canMatch() ? '' : ' The connected relay cannot match voices.')
+  }
+  function finish(message: string) {
+    clearInterval(timer)
+    state = 'idle'
+    note = message
+    render()
+  }
+  const micOff = () => link('mic off', LIMIT.mic, () => bridge.audioControl(false)).catch(e => o.log(`${e}`))
+
+  async function start() {
+    if (state !== 'idle') return
+    if (!o.ready()) { finish('Not now: finish the recording, or wait for the relay to connect.'); return }
+    state = 'opening'
+    render()
+    const source = s.mic === 'phone' ? AudioInputSource.Phone : AudioInputSource.Glasses
+    const ok = await link('mic on', LIMIT.mic, () => bridge.audioControl(true, source)).catch(e => { o.log(`${e}`); return false })
+    if (state !== 'opening') { void micOff(); return } // the link dropped or the app was left meanwhile
+    if (!ok || !o.send({ type: 'enroll' })) { void micOff(); finish('The microphone did not open.'); return }
+    state = 'recording'
+    endsAt = Date.now() + SAMPLE_MS
+    timer = setInterval(() => { if (Date.now() >= endsAt) void stop(true); else render() }, 250)
+    render()
+  }
+
+  async function stop(keep: boolean) {
+    if (state === 'opening') { finish('Voice sample cancelled.'); return }
+    if (state !== 'recording') return
+    clearInterval(timer)
+    state = 'closing'
+    render()
+    await micOff()
+    if (state !== 'closing') return // the link dropped meanwhile
+    if (!keep) { o.send({ type: 'cancel' }); finish('Voice sample cancelled.'); return }
+    if (!o.send({ type: 'enroll_stop' })) { finish('The relay did not answer. Try again.'); return }
+    state = 'waiting'
+    timer = setInterval(() => finish('The relay did not answer. Try again.'), 20_000)
+    render()
+  }
+
+  record.addEventListener('click', () => void start())
+  forget.addEventListener('click', () => { s.voiceprint = ''; saveChoice(bridge, s); finish('') })
+  min.value = String(s.voiceMin)
+  min.addEventListener('input', () => { s.voiceMin = asVoiceMin(Number(min.value)); render() })
+  min.addEventListener('change', () => saveChoice(bridge, s))
+  render()
+  return {
+    render,
+    stop,
+    get busy() { return state !== 'idle' && state !== 'waiting' },
+    get recording() { return state === 'recording' || state === 'closing' },
+    result(voiceprint?: string, error?: string) {
+      if (state !== 'waiting') return
+      if (voiceprint) { s.voiceprint = voiceprint; saveChoice(bridge, s) }
+      o.log(`voice sample: ${voiceprint ? 'saved' : error}`)
+      finish(voiceprint ? '' : SAMPLE_ERRORS[error ?? ''] ?? `The sample did not work: ${error}`)
+    },
+    linkLost() {
+      if (state === 'recording') void micOff()
+      if (state !== 'idle') finish('The relay connection dropped. Try again.')
+      else render()
+    },
+  }
+}
+
 function bindSettingsForm(bridge: EvenAppBridge, s: Settings) {
   const form = document.getElementById('settings') as HTMLFormElement | null
   if (!form) return
@@ -620,13 +741,11 @@ function bindSettingsForm(bridge: EvenAppBridge, s: Settings) {
   form.addEventListener('submit', async ev => {
     ev.preventDefault()
     const next: Settings = {
+      ...s, // what is set on the home page, not in this dialog
       relayUrl: field('relayUrl').value.trim(),
       token: field('token').value.trim(),
       display: field('display').value as DisplayMode,
       mic: field('mic').value as Settings['mic'],
-      stt: s.stt, // picked on the home page, not in this dialog
-      live: s.live, // same: streaming model, next utterance, no restart
-      onlyMe: s.onlyMe, // same
     }
     const saved = await link('save settings', LIMIT.storage, () => bridge.setLocalStorage(CFG_KEY, JSON.stringify(next)))
       .catch(e => { console.warn('[g2grok]', `${e}`); return false })

@@ -5,3 +5,5 @@ httpx>=0.27
 mcp==2.3.0
 pydantic>=2.7
 azure-cognitiveservices-speech>=1.53
+numpy>=2.0
+sherpa-onnx>=1.12
