@@ -24,6 +24,9 @@
       button { background: #2d6cdf; border: 0; }
       #preview canvas { width: 100%; image-rendering: pixelated; border: 1px solid #333; background: #000; filter: sepia(1) hue-rotate(60deg) saturate(4); }
       #stt-pick, #live-pick { margin: 0 0 8px; }
+      label.check { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; color: #eee; }
+      label.check input { width: 20px; height: 20px; margin: 0; flex: none; }
+      label.check small { display: block; color: #aaa; }
       #stt { font-size: 13px; margin: 0 0 12px; padding: 8px 10px; border: 1px solid #333; border-radius: 6px; background: #1c1c1c; color: #aaa; line-height: 1.5; }
       #stt b { color: #eee; font-weight: 600; }
       #stt .warn { color: #f0b429; }
@@ -51,6 +54,9 @@
         <option value="mai">MAI-Transcribe-2-Streaming</option>
         <option value="off">Off (final pass only)</option>
       </select>
+    </label>
+    <label class="check"><input id="only-me" type="checkbox" /> <span>Only my voice
+      <small>Mutes other people before transcription. May cut some of your words. No effect with the phone mic.</small></span>
     </label>
     <div id="stt">STT: connecting…</div>
     <div id="preview"></div>
