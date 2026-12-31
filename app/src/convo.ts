@@ -10,6 +10,8 @@
 //   history is saved on the phone by main.ts and restored at startup.
 // - A reply screen goes dark 60 s after the reply arrived or you last touched the glasses. A touch
 //   while dark only brings the reply back. A new reply, a follow-up or an error lights it too.
+// - After a reconnect the relay sends its recent replies again. The ones already here change nothing.
+// - Losing the relay ends a recording (its audio is gone) but not a wait: the answer can still come.
 //
 // Pure state: no SDK, no DOM. Times are passed in so tests can control them.
 
@@ -24,6 +26,9 @@ export function replyBody(r: Reply): string {
 export const MAX_REPLIES = 50 // chat history kept (and saved) for scrolling back
 const START_ERROR_MS = 3000 // an error this soon after "start" means the live STT could not open
 export const SLEEP_AFTER_MS = 60_000 // a reply stays lit this long after it arrives or after your last touch
+// After a lost link, stop waiting this long after the question. The relay itself allows 120 s for the Bot
+// plus 60 s for plain Grok, but its "no answer" message went to the old connection, or it restarted and forgot.
+export const LOST_WAIT_MS = 180_000
 
 export class Conversation {
   mode: Mode = 'idle'
@@ -43,6 +48,8 @@ export class Conversation {
   private askedAt = 0
   private dropped = new Set<string>() // questions the user backed out of: answers are kept, never pushed on screen
   private dropNextSent = false // backed out before the relay said which msg_id the question got
+  private lostAwaiting: string | undefined // the link dropped while we waited for this msg_id
+  private cutOff = false // the link dropped before the relay said which msg_id the question got
   private sleeping = false
   private lastActivity = 0
 
@@ -88,6 +95,7 @@ export class Conversation {
     this.mode = 'listening'
     this.transcript = ''
     this.deferredError = ''
+    this.cutOff = false
     this.listenSince = now
   }
 
@@ -127,12 +135,15 @@ export class Conversation {
     else if (this.mode === 'listening') this.before = 'waiting'
   }
 
-  reply(id: string, text: string): void {
-    this.sleeping = false // news, even a follow-up in place or a "+1 new": light the screen
+  /** Returns false when we already have exactly this reply: nothing changed, so leave the screen alone. */
+  reply(id: string, text: string, question = ''): boolean {
     let index = this.indexOf(id)
+    if (this.replies[index]?.text === text) return false
+    this.sleeping = false // news, even a follow-up in place or a "+1 new": light the screen
+    const isAwaited = id === this.awaiting || (this.cutOff && index < 0 && !this.questions.has(id))
     if (index >= 0) this.replies[index] = { ...this.replies[index], text }
     else {
-      this.replies.push({ id, question: this.questions.get(id) ?? '', text })
+      this.replies.push({ id, question: this.questions.get(id) ?? question, text })
       if (this.replies.length > MAX_REPLIES) {
         const dropped = this.replies.shift()!
         this.unseen.delete(dropped.id)
@@ -142,18 +153,18 @@ export class Conversation {
       index = this.replies.length - 1
     }
 
-    const isAwaited = id === this.awaiting
     const reading = this.mode === 'reply' && this.view === index
-    if (reading) return // updated in place; keep the page
+    if (reading) return true // updated in place; keep the page
     const busy = this.dropped.has(id) || this.mode === 'listening' || this.mode === 'transcribing'
       || (this.mode === 'waiting' && !isAwaited)
       || (this.mode === 'reply' && !isAwaited)
     if (busy) {
       this.unseen.add(id)
-      return
+      return true
     }
-    if (isAwaited) this.awaiting = undefined
+    if (isAwaited) { this.awaiting = undefined; this.cutOff = false }
     this.show(index, 0)
+    return true
   }
 
   /**
@@ -165,6 +176,7 @@ export class Conversation {
    */
   back(): boolean {
     if (this.mode === 'idle') return true
+    this.cutOff = false
     if (this.mode === 'transcribing') this.dropNextSent = true
     if (this.mode === 'waiting' && this.awaiting) this.dropped.add(this.awaiting)
     if (this.mode === 'transcribing' || this.mode === 'waiting') {
@@ -200,6 +212,31 @@ export class Conversation {
     this.deferredError = ''
   }
 
+  /**
+   * The relay connection dropped (also called for every failed retry). Returns true when the
+   * recording should be stopped: the relay drops a half-sent utterance.
+   */
+  linkLost(text: string): boolean {
+    this.dropNextSent = false // a "sent" goes only to the connection that asked, so it will not come now
+    if (this.awaiting !== undefined && this.indexOf(this.awaiting) >= 0) this.awaiting = undefined // already here
+    this.lostAwaiting = this.awaiting
+    const recording = this.mode === 'listening'
+    if (this.mode === 'transcribing' || (recording && this.before === 'transcribing')) this.cutOff = true
+    if (!recording && this.mode !== 'transcribing') return false
+    this.fail(text)
+    this.awaiting = this.lostAwaiting // an earlier question's answer can still come, and should show
+    return recording
+  }
+
+  /** Once a second. Ends a wait that a lost link may have made endless; returns true when it did. */
+  giveUp(now: number, text: string): boolean {
+    if (this.awaiting === undefined || this.awaiting !== this.lostAwaiting) return false
+    if (this.mode === 'listening' || this.mode === 'transcribing' || now - this.askedAt < LOST_WAIT_MS) return false
+    if (this.mode === 'waiting') this.fail(text)
+    this.awaiting = undefined
+    return true
+  }
+
   /** Swipe: dir 1 = down/forward, -1 = up/back. Pages first, then neighbouring replies. */
   scroll(dir: number, pagesOf: (r: Reply) => number): void {
     if (this.mode === 'listening' || this.replies.length === 0) return
@@ -223,7 +260,9 @@ export class Conversation {
         break
       }
       case 'transcribing': line = `▷ Transcribing ${secs(this.askedAt)}s`; break
-      case 'waiting': line = `▷ Bot thinking ${secs(this.askedAt)}s`; break
+      case 'waiting':
+        line = o.connected ? `▷ Bot thinking ${secs(this.askedAt)}s` : `x Relay offline · waiting ${secs(this.askedAt)}s`
+        break
       case 'reply': {
         line = '■ Reply'
         if (this.replies.length > 1) line += ` ${this.view + 1}/${this.replies.length}`
