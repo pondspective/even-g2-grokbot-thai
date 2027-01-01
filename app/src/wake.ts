@@ -28,6 +28,8 @@ export interface WakeModels {
   /** wakeFrames embeddings, flat [wakeFrames * 96] → score 0..1. */
   wake(feats: Float32Array): Promise<number>
   wakeFrames: number
+  /** Several embeddings at once, e.g. spread over Web Workers. Without it, embed runs one at a time. */
+  embedMany?(wins: Float32Array[]): Promise<Float32Array[]>
 }
 
 /** Streaming features and score, one 1280-sample chunk at a time. Calls must not overlap. */
@@ -45,25 +47,48 @@ export class FeaturePipeline {
   }
 
   async push(chunk: Int16Array): Promise<number> {
+    return (await this.pushMany([chunk]))[0]
+  }
+
+  /**
+   * Several chunks in a row, scored as push would score them one by one. Their embeddings are
+   * independent of each other, so they go to embedMany together: on a slow phone that is the step
+   * that has to run in parallel to keep up with the audio.
+   */
+  async pushMany(chunks: Int16Array[]): Promise<number[]> {
     if (!this.seed) await this.seedFeatures()
-    const x = new Float32Array(CONTEXT + chunk.length)
-    x.set(this.raw)
-    x.set(Float32Array.from(chunk), CONTEXT)
-    this.raw = x.slice(x.length - CONTEXT)
+    const wins: Float32Array[] = []
+    for (const chunk of chunks) {
+      const x = new Float32Array(CONTEXT + chunk.length)
+      x.set(this.raw)
+      x.set(Float32Array.from(chunk), CONTEXT)
+      this.raw = x.slice(x.length - CONTEXT)
 
-    const frames = await this.m.mel(x)
-    for (let i = 0; i + MEL_BINS <= frames.length; i += MEL_BINS) this.mel.push(frames.slice(i, i + MEL_BINS))
-    if (this.mel.length > MEL_MAX) this.mel.splice(0, this.mel.length - MEL_MAX)
+      const frames = await this.m.mel(x)
+      for (let i = 0; i + MEL_BINS <= frames.length; i += MEL_BINS) this.mel.push(frames.slice(i, i + MEL_BINS))
+      if (this.mel.length > MEL_MAX) this.mel.splice(0, this.mel.length - MEL_MAX)
+      wins.push(flat(this.mel.slice(-MEL_WINDOW)))
+    }
 
-    this.features.push(await this.m.embed(flat(this.mel.slice(-MEL_WINDOW))))
-    if (this.features.length > FEATURES_MAX) this.features.splice(0, this.features.length - FEATURES_MAX)
+    const scores: number[] = []
+    for (const e of await this.embedAll(wins)) {
+      this.features.push(e)
+      if (this.features.length > FEATURES_MAX) this.features.splice(0, this.features.length - FEATURES_MAX)
+      if (this.scores < SILENT_SCORES) { this.scores++; scores.push(0); continue }
+      const n = this.m.wakeFrames
+      const feats = new Float32Array(n * EMBED_DIM) // zero-padded on the left if there are fewer
+      const last = this.features.slice(-n)
+      feats.set(flat(last), (n - last.length) * EMBED_DIM)
+      scores.push(await this.m.wake(feats))
+    }
+    return scores
+  }
 
-    if (this.scores < SILENT_SCORES) { this.scores++; return 0 }
-    const n = this.m.wakeFrames
-    const feats = new Float32Array(n * EMBED_DIM) // zero-padded on the left if there are fewer
-    const last = this.features.slice(-n)
-    feats.set(flat(last), (n - last.length) * EMBED_DIM)
-    return this.m.wake(feats)
+  private async embedAll(wins: Float32Array[]): Promise<Float32Array[]> {
+    if (this.m.embedMany && wins.length > 1) return this.m.embedMany(wins)
+    const out: Float32Array[] = []
+    for (const w of wins) out.push(await this.m.embed(w))
+    return out
   }
 
   /** Back to the state right after start-up, so one phrase can't fire twice. */
@@ -84,10 +109,9 @@ export class FeaturePipeline {
     for (let i = 0; i < noise.length; i++) noise[i] = Math.floor(Math.random() * 2000) - 1000
     const frames = await this.m.mel(noise)
     const n = Math.floor(frames.length / MEL_BINS)
-    const seed: Float32Array[] = []
-    for (let i = 0; i + MEL_WINDOW <= n; i += MEL_STEP) {
-      seed.push(await this.m.embed(frames.slice(i * MEL_BINS, (i + MEL_WINDOW) * MEL_BINS)))
-    }
+    const wins: Float32Array[] = []
+    for (let i = 0; i + MEL_WINDOW <= n; i += MEL_STEP) wins.push(frames.slice(i * MEL_BINS, (i + MEL_WINDOW) * MEL_BINS))
+    const seed = await this.embedAll(wins)
     this.seed = seed.slice(-FEATURES_MAX)
     this.features = [...this.seed, ...this.features]
   }

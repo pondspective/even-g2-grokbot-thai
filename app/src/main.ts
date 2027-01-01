@@ -37,8 +37,8 @@ import { parseHistory, serializeHistory } from './history'
 import { LIMIT, createLink } from './link'
 import { HandsFree } from './handsfree'
 import { MicPolicy } from './micpolicy'
-import { FeaturePipeline, WAKE_LABEL, loadWakeModels } from './wake'
-import { Vad } from './vad'
+import { WAKE_LABEL } from './wake'
+import { type Engine, connectWorkerEngine, createEngine } from './engine'
 import { OthersMute } from './mute'
 import { SpeakerTags } from './speaker'
 import {
@@ -123,6 +123,8 @@ const MENU_GESTURE_MS = 1500
 // With the wake word on, the mic stays open, so "mic off" no longer marks the end of a recording.
 // Keep forwarding this long after a stop so the last syllable still in transit is not cut off (guess, not measured).
 const MIC_TAIL_MS = 300
+const WORKER_LOAD_MS = 40_000 // loading the wake word models took 9 s on an iPhone (2027-01-01), helper included
+const EMBED_HELPERS = 1 // helper workers for the embedding model: on the phone one alone can't keep up
 const HOLD_TICK_MS = 200 // how often a held question's two seconds are checked
 const appMenu = () => new MenuContainerProperty({
   menuItems: [new MenuItemProperty({ itemName: 'Cancel / back', itemID: MENU_BACK_ID })],
@@ -240,6 +242,9 @@ function sttIndicator() {
 // ---------------------------------------------------------------- app
 async function main() {
   const log = phoneLog()
+  window.addEventListener('error', e => log(`uncaught: ${e.message} @ ${e.filename}:${e.lineno}`))
+  window.addEventListener('unhandledrejection', e => log(`unhandled rejection: ${e.reason}`))
+  log(`page loaded (${navigator.userAgent.slice(0, 80)})`)
   const sttInfo = sttIndicator()
   const fontsReady = loadFonts() // in parallel with the bridge; needed before any canvas text
   const bridge = await waitForEvenAppBridge()
@@ -612,7 +617,7 @@ async function main() {
         log('wake word: mic did not open')
         wakeStatus('paused: the mic did not open (tries again when the app comes back on screen)')
         draw()
-      } else wakeStatus(`listening for "${WAKE_LABEL}"`)
+      } else { log('wake: mic open'); wakeStatus(`listening for "${WAKE_LABEL}"`) }
       return
     }
     if (!micHeld) return
@@ -621,18 +626,40 @@ async function main() {
     await link('mic off (wake word)', LIMIT.mic, () => bridge.audioControl(false)).catch(e => log(`${e}`))
   }
 
+  /** The models in a Web Worker, so they can't starve calls to the glasses; on the page if that fails. */
+  async function loadEngine(): Promise<Engine> {
+    const base = new URL('./wake/', location.href).href
+    try {
+      log('wake: loading models in a worker')
+      const worker = new Worker(new URL('./wake.worker.ts', import.meta.url), { type: 'module' })
+      const engine = await connectWorkerEngine(worker, base, WORKER_LOAD_MS, EMBED_HELPERS)
+      log('wake: models loaded (worker)')
+      return engine
+    } catch (e) {
+      log(`wake: worker failed (${e}), loading models on the page`)
+      const ort = await import('onnxruntime-web/wasm')
+      const engine = await createEngine(base, ort)
+      log('wake: models loaded (page)')
+      return engine
+    }
+  }
+
   async function startHandsFree() {
     wakeStatus('loading…')
     try {
-      const ort = await import('onnxruntime-web/wasm')
-      const [models, vad] = await Promise.all([loadWakeModels('./wake/', ort), Vad.load('./wake/silero_vad.onnx', ort)])
-      const spot = new FeaturePipeline(models)
+      const engine = await loadEngine()
+      const r = await engine.probe()
+      log(`speed (${r.where}, ${r.cores} cores, ${r.helpers} helper${r.helperError ? ` - helper failed: ${r.helperError}` : ''}): js loop ${r.jsLoopMs} ms, simd ${r.simd}, per 80 ms chunk mel ${r.melMs} + embed ${r.embedMs} + wake ${r.wakeMs} ms, 2 embeds at once ${r.embedPairMs} ms (per 160 ms), vad ${r.vadMs} ms per 32 ms`)
       let lastScore = 0
       handsFree = new HandsFree({
-        score: async c => (lastScore = await spot.push(c)),
-        speech: c => vad.prob(c),
-        resetSpotter: () => spot.reset(),
-        resetSpeech: () => vad.reset(),
+        score: async c => {
+          const scores = await engine.score(c)
+          lastScore = Math.max(...scores)
+          return scores
+        },
+        speech: c => engine.speech(c),
+        resetSpotter: () => engine.resetSpotter(),
+        resetSpeech: () => engine.resetSpeech(),
         onWake: () => {
           log(`wake word heard (score ${lastScore.toFixed(2)})`)
           convo.wake(Date.now()) // lights a dark reply screen, like press and hold
@@ -755,6 +782,8 @@ function phoneLog(): (s: string) => void {
   const el = document.getElementById('log')
   return (s: string) => {
     console.log('[g2grok]', s)
+    // Dev only: also to the dev server's dev-log.txt, which survives a crash (vite.config.ts).
+    if (import.meta.env.DEV) void fetch('./__log', { method: 'POST', body: s, keepalive: true }).catch(() => {})
     if (el) el.textContent = `${new Date().toLocaleTimeString()} ${s}\n${el.textContent ?? ''}`.slice(0, 4000)
   }
 }

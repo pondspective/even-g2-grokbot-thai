@@ -40,6 +40,39 @@ test('reset brings back the 5 silent scores', async () => {
   assert.equal(await p.push(new Int16Array(CHUNK)), 0)
 })
 
+test('pushMany gives the same scores as one push per chunk', async () => {
+  // Scores that depend on what the wake model is given, so any difference in features shows.
+  const model = () => {
+    let n = 0
+    const m: WakeModels = {
+      wakeFrames: 16,
+      async mel(x) { return new Float32Array(8 * 32).map((_, i) => (x[(i * 7) % x.length] + n++) % 13) },
+      async embed(win) { return new Float32Array(96).map((_, i) => win[(i * 5) % win.length]) },
+      async wake(feats) { return feats.reduce((a, b) => a + b, 0) % 1 },
+    }
+    return m
+  }
+  const audio = Array.from({ length: 10 }, (_, k) => new Int16Array(CHUNK).map((_, i) => (i * k) % 97))
+  const one = new FeaturePipeline(model())
+  const a: number[] = []
+  for (const c of audio) a.push(await one.push(c))
+  const many = new FeaturePipeline(model())
+  const b: number[] = []
+  for (let i = 0; i < audio.length; i += 2) b.push(...await many.pushMany(audio.slice(i, i + 2)))
+  assert.deepEqual(b, a)
+})
+
+test('pushMany hands all its embedding windows to embedMany at once', async () => {
+  const batches: number[] = []
+  const { m } = fakes()
+  m.mel = async x => new Float32Array(Math.floor(x.length / 160) * 32) // 4 s of seed noise gives 400 frames
+  m.embedMany = async wins => { batches.push(wins.length); return wins.map(() => new Float32Array(96)) }
+  const p = new FeaturePipeline(m)
+  await p.pushMany([new Int16Array(CHUNK), new Int16Array(CHUNK)])
+  assert.equal(batches.at(-1), 2)
+  assert.ok(batches[0] > 2, 'the noise seed goes through embedMany too')
+})
+
 test('trigger fires at 0.5 and then waits 2 s', () => {
   const t = new Trigger()
   assert.equal(t.check(0.49, 0), false)

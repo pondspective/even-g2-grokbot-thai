@@ -1,17 +1,22 @@
 // Run: npm test
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { HandsFree, type HandsFreeDeps } from '../src/handsfree.ts'
+import { HandsFree, type HandsFreeDeps, type HandsFreeOptions } from '../src/handsfree.ts'
 
-/** 80 ms of audio (1280 samples) as s16le bytes. */
-const chunk80 = () => new Uint8Array(2560)
+/** 80 ms of audio (1280 samples) as s16le bytes: silence, or a steady level (as int16) if given. */
+const chunk80 = (level = 0) => {
+  const b = new Uint8Array(2560)
+  for (let i = 0; i < b.length; i += 2) { b[i] = level & 0xff; b[i + 1] = (level >> 8) & 0xff }
+  return b
+}
 
-function setup(over: Partial<HandsFreeDeps> = {}) {
+/** Most tests switch the loudness gate off (threshold 0), so silence is scored like any audio. */
+function setup(over: Partial<HandsFreeDeps> = {}, opts: HandsFreeOptions = { gateRms: 0 }) {
   const log = { wake: 0, end: [] as boolean[], resetSpotter: 0, resetSpeech: 0, score: 0, speech: 0, errors: [] as unknown[] }
   let score = 0
   let speech = 0
   const deps: HandsFreeDeps = {
-    async score() { log.score++; return score },
+    async score(c) { log.score++; return Array.from({ length: c.length / 1280 }, () => score) }, // one per 80 ms
     async speech() { log.speech++; return speech },
     resetSpotter() { log.resetSpotter++ },
     resetSpeech() { log.resetSpeech++ },
@@ -20,14 +25,14 @@ function setup(over: Partial<HandsFreeDeps> = {}) {
     onError(e) { log.errors.push(e) },
     ...over,
   }
-  const hf = new HandsFree(deps)
+  const hf = new HandsFree(deps, opts)
   return {
     hf, log,
     setScore(v: number) { score = v },
     setSpeech(v: number) { speech = v },
     /** Push `ms` of audio in 80 ms events, and wait until processed. */
-    async feed(ms: number, recording: boolean) {
-      for (let t = 0; t < ms; t += 80) hf.audio(chunk80(), recording)
+    async feed(ms: number, recording: boolean, level = 0) {
+      for (let t = 0; t < ms; t += 80) hf.audio(chunk80(level), recording)
       await hf.idle()
     },
   }
@@ -77,18 +82,80 @@ test('manual stop clears endpointer', async () => {
   assert.equal(s.log.speech, 0)
 })
 
-test('drops backlog over 1 s', async () => {
+test('scores 160 ms at a time, one score per 80 ms', async () => {
+  const sizes: number[] = []
+  const s = setup({ async score(c) { sizes.push(c.length); return [0, 0] } })
+  await s.feed(800, false)
+  assert.deepEqual(sizes, [2560, 2560, 2560, 2560, 2560])
+})
+
+test('the second score of a batch can fire too', async () => {
+  const s = setup({ async score() { return [0.1, 0.9] } })
+  await s.feed(160, false)
+  assert.equal(s.log.wake, 1)
+})
+
+test('drops backlog over 3 s', async () => {
   let release!: () => void
   const gate = new Promise<void>(r => { release = r })
   let calls = 0
-  const s = setup({ async score() { if (calls++ === 0) await gate; return 0 } })
-  s.hf.audio(chunk80(), false) // the loop takes this one and hangs in score()
-  for (let i = 0; i < 16; i++) s.hf.audio(chunk80(), false) // 16 x 1280 = 20,480 samples queued
+  const s = setup({ async score() { if (calls++ === 0) await gate; return [0, 0] } })
+  s.hf.audio(chunk80(), false)
+  s.hf.audio(chunk80(), false) // the loop takes these two and hangs in score()
+  for (let i = 0; i < 40; i++) s.hf.audio(chunk80(), false) // 40 x 1280 = 51,200 samples queued
   release()
   await s.hf.idle()
   // The reset waits for the model call in flight, so it never runs in the middle of one.
   assert.equal(s.log.resetSpotter, 1)
-  assert.ok(calls < 1 + 16, `score calls ${calls}`) // part of the backlog was dropped
+  assert.ok(calls < 1 + 20, `score calls ${calls}`) // part of the backlog was dropped
+})
+
+test('a backlog under 3 s is worked through, not dropped', async () => {
+  let release!: () => void
+  const gate = new Promise<void>(r => { release = r })
+  let calls = 0
+  const s = setup({ async score() { if (calls++ === 0) await gate; return [0, 0] } })
+  for (let i = 0; i < 30; i++) s.hf.audio(chunk80(), false) // 2.4 s
+  release()
+  await s.hf.idle()
+  assert.equal(s.log.resetSpotter, 0)
+  assert.equal(calls, 15)
+})
+
+test('gate on: silence is not scored', async () => {
+  const s = setup({}, { gateRms: 200 })
+  for (let i = 0; i < 4; i++) await s.feed(2000, false) // in steps: all at once would overflow the 3 s backlog
+  assert.equal(s.log.score, 0)
+})
+
+test('gate on: sound is scored along with the second of quiet before it', async () => {
+  const s = setup({}, { gateRms: 200 })
+  await s.feed(2000, false)
+  await s.feed(2000, false)
+  await s.feed(160, false, 1000)
+  // ~1 s of pre-roll in 160 ms batches, then the loud batch
+  assert.ok(s.log.score >= 6 && s.log.score <= 8, `score calls ${s.log.score}`)
+})
+
+test('gate on: reopening after spotting resets the spotter first', async () => {
+  const s = setup({}, { gateRms: 200 })
+  await s.feed(480, false, 1000)
+  await s.feed(2000, false) // the gate closes after its hangover
+  await s.feed(2000, false)
+  const before = s.log.resetSpotter
+  await s.feed(160, false, 1000)
+  assert.equal(s.log.resetSpotter, before + 1)
+})
+
+test('stats count scored and skipped audio, and the loudest level', async () => {
+  const s = setup({}, { gateRms: 200 })
+  await s.feed(2400, false) // silence: closed
+  await s.feed(160, false, 1000)
+  const st = s.hf.takeStats()
+  assert.ok(st.skippedMs > 0)
+  assert.ok(st.scoredMs >= 160)
+  assert.equal(Math.round(st.maxRms), 1000)
+  assert.deepEqual(s.hf.takeStats(), { scoredMs: 0, skippedMs: 0, maxRms: 0 })
 })
 
 test('an inference error is reported once and stops spotting', async () => {

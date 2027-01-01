@@ -57,6 +57,8 @@ app/              Even Hub app (Vite + TypeScript, SDK 0.0.16)
   src/mute.ts     "Only my voice": turns other people into silence before the audio is sent
   src/relay.ts    WebSocket client: notices a dead link, reconnects
   src/wake.ts     "Hey Jarvis" spotter (openWakeWord ONNX via onnxruntime-web)
+  src/engine.ts   runs the models in a Web Worker (src/wake.worker.ts), so they can't hold up the glasses
+  src/gate.ts     skips the models while it is quiet, so the phone keeps up
   src/vad.ts      Silero VAD; src/endpoint.ts decides when a wake-started recording ends
   src/handsfree.ts routes mic audio to the spotter or end-of-speech; src/micpolicy.ts opens/closes the mic
   scripts/wake-assets.mjs  fetches the models into public/wake/ before dev, build and test
@@ -154,7 +156,7 @@ A tap still sends early, and double tap cancels. It does not open Even AI. Detec
   the wake word on, then one hour with it off, and compare the drops.
 - **"Hey Grok" instead:** train a model with openWakeWord's training notebook, add its `.onnx` to
   `app/scripts/wake-assets.mjs`, and change `WAKE_LABEL` and `WAKE_MODEL_FILE` in `app/src/wake.ts`.
-- Tune in code: `WAKE_THRESHOLD` (`app/src/wake.ts`), the 1.5 s / 6 s / 30 s in `app/src/endpoint.ts`.
+- Tune in code: `WAKE_THRESHOLD` (`app/src/wake.ts`), `GATE_RMS` (`app/src/handsfree.ts`, how loud a sound must be to be checked), the 1.5 s / 6 s / 30 s in `app/src/endpoint.ts`.
 - The models add about 6 MB and the ONNX runtime about 15 MB to the app (`.ehpk` is 8.2 MB compressed).
 
 **Lost connection:** the app pings the relay every 20 s. If the relay goes silent, the app notices 60 to

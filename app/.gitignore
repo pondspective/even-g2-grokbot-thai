@@ -3,3 +3,4 @@ dist
 *.ehpk
 .env
 public/wake/
+dev-log.txt
