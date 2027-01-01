@@ -250,7 +250,7 @@ async def _grokchat_run(reply_text: str | None, reply_timeout: str, expect_quiet
         "CURSOR_API_URL": f"http://127.0.0.1:{cursor_port}", "GROKBOT_NAME": "Jarvis",
         "GROKCHAT_POLL_S": "0.05", "REPLY_TIMEOUT_S": reply_timeout,
         "FALLBACK_TO_XAI": "true", "FINAL_STT": "grok", "LIVE_STT": "grok",
-        "GROKCHAT_FOLLOWUP_QUIET_S": followup_quiet,
+        "GROKCHAT_FOLLOWUP_QUIET_S": followup_quiet, "GROKCHAT_LATE_MAX_S": "0",
     })
     from relay.main import create_app
 

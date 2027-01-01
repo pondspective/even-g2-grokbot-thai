@@ -1,7 +1,7 @@
 // Run: npm test   (Node's built-in runner; no extra dependencies)
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { Conversation, type Reply } from '../src/convo.ts'
+import { Conversation, LOST_WAIT_MS, MAX_REPLIES, replyBody, type Reply } from '../src/convo.ts'
 
 const onePage = () => 1
 
@@ -167,6 +167,15 @@ test('status line counts recording time and bot waiting time', () => {
   assert.equal(c.statusLine(15_000, { connected: true, pages: 1 }), '▷ Bot thinking 6s')
 })
 
+test('the recording status shows the mic level next to the timer, and other screens do not', () => {
+  const c = new Conversation()
+  c.start(0)
+  assert.equal(c.statusLine(7000, { connected: true, pages: 1, mic: '▁▃▅▂▁' }), '● REC 0:07 ▁▃▅▂▁')
+  assert.equal(c.statusLine(7000, { connected: true, pages: 1, mic: '' }), '● REC 0:07')
+  c.stop(true, 7000)
+  assert.equal(c.statusLine(7000, { connected: true, pages: 1, mic: '▁▃▅▂▁' }), '▷ Transcribing 0s')
+})
+
 test('status line shows ready, offline, and reply position', () => {
   const c = new Conversation()
   assert.equal(c.statusLine(0, { connected: true, pages: 1 }), '○ Ready')
@@ -176,13 +185,13 @@ test('status line shows ready, offline, and reply position', () => {
   assert.equal(c.statusLine(0, { connected: true, pages: 2 }), '■ Reply · page 1/2')
 })
 
-test('keeps the newest ten replies and still shows one when the one being read is dropped', () => {
+test('keeps the newest replies and still shows one when the one being read is dropped', () => {
   const c = new Conversation()
   asked(c, 'q0')
   c.reply('q0', 'r0')
   c.scroll(-1, onePage) // reading the oldest reply
-  for (let i = 1; i <= 10; i++) c.reply(`old${i}`, `r${i}`)
-  assert.equal(c.replies.length, 10)
+  for (let i = 1; i <= MAX_REPLIES; i++) c.reply(`old${i}`, `r${i}`)
+  assert.equal(c.replies.length, MAX_REPLIES)
   assert.equal(c.mode, 'reply')
   assert.ok(c.shown)
 })
@@ -311,4 +320,174 @@ test('a follow-up or an error lights the screen again without a touch', () => {
 test('idle hint names the wake phrase when the wake word is on', () => {
   assert.equal(new Conversation().hint(1, 'Hey Jarvis'), 'say Hey Jarvis · tap: talk · double tap: exit')
   assert.equal(new Conversation().hint(1), 'tap: talk · double tap: exit')
+  const c = new Conversation()
+  c.restore([{ id: 'a', question: 'q', text: 'r' }])
+  assert.equal(c.hint(1, 'Hey Jarvis'), 'say Hey Jarvis · tap: talk · swipe: history · double tap: exit')
+})
+
+// Issue #10: history survives leaving the app, and shows what you asked as well as the answer.
+test('restored history opens by swiping from Ready, newest first, and is not counted as new', () => {
+  const c = new Conversation()
+  c.restore([
+    { id: 'a', question: 'ถามหนึ่ง', text: 'ตอบหนึ่ง' },
+    { id: 'b', question: 'ถามสอง', text: 'ตอบสอง' },
+  ])
+  assert.equal(c.mode, 'idle')
+  assert.doesNotMatch(c.statusLine(0, { connected: true, pages: 1 }), /new/)
+  c.scroll(1, onePage)
+  assert.equal(c.shown?.id, 'b')
+  c.scroll(-1, onePage)
+  assert.equal(c.shown?.id, 'a')
+})
+
+test('a new reply after a restore is added to the restored history', () => {
+  const c = new Conversation()
+  c.restore([{ id: 'a', question: 'q', text: 'r' }])
+  asked(c, 'b', 'ใหม่')
+  c.reply('b', 'คำตอบใหม่')
+  assert.equal(c.replies.length, 2)
+  assert.equal(c.shown?.id, 'b')
+})
+
+test('restore keeps only the newest MAX_REPLIES', () => {
+  const c = new Conversation()
+  c.restore(Array.from({ length: MAX_REPLIES + 5 }, (_, i) => ({ id: `r${i}`, question: '', text: `t${i}` })))
+  assert.equal(c.replies.length, MAX_REPLIES)
+  assert.equal(c.replies[MAX_REPLIES - 1].id, `r${MAX_REPLIES + 4}`)
+})
+
+test('Ready says swipe opens history only when there is history', () => {
+  const c = new Conversation()
+  assert.equal(c.hint(1), 'tap: talk · double tap: exit')
+  c.restore([{ id: 'a', question: 'q', text: 'r' }])
+  assert.equal(c.hint(1), 'tap: talk · swipe: history · double tap: exit')
+})
+
+test('replyBody shows your question above the answer, and just the answer when there is none', () => {
+  assert.equal(replyBody({ id: 'a', question: 'ถาม', text: 'ตอบ' }), 'คุณ: ถาม\n\nตอบ')
+  assert.equal(replyBody({ id: 'a', question: '', text: 'ตอบ' }), 'ตอบ')
+})
+
+// Replies missed while offline: after a reconnect the relay sends its recent replies again.
+test('a reply the app already has changes nothing: no "+1 new", no wake, same page and screen', () => {
+  const c = new Conversation()
+  c.restore([{ id: 'a', question: 'q', text: 'r' }])
+  assert.equal(c.reply('a', 'r'), false)
+  assert.equal(c.mode, 'idle')
+  asked(c)
+  assert.equal(c.reply('q1', 'x'), true)
+  c.wake(0)
+  c.scroll(1, () => 3)
+  c.tick(60_000)
+  assert.equal(c.reply('q1', 'x'), false)
+  assert.equal(c.reply('a', 'r'), false)
+  assert.equal(c.asleep, true)
+  assert.equal(c.page, 1)
+  assert.equal(c.shown?.id, 'q1')
+  assert.doesNotMatch(c.statusLine(0, { connected: true, pages: 1 }), /new/)
+})
+
+test('missed replies are added in order, with the question the relay remembers', () => {
+  const c = new Conversation()
+  c.reply('m1', 'ตอบ 1', 'ถาม 1')
+  c.reply('m2', 'ตอบ 2', 'ถาม 2')
+  assert.deepEqual(c.replies, [
+    { id: 'm1', question: 'ถาม 1', text: 'ตอบ 1' },
+    { id: 'm2', question: 'ถาม 2', text: 'ตอบ 2' },
+  ])
+  assert.equal(c.shown?.id, 'm1')
+  assert.match(c.statusLine(0, { connected: true, pages: 1 }), /\+1 new/)
+})
+
+// Losing the relay connection (relay.ts reports it).
+test('losing the link while recording ends the recording with a message', () => {
+  const c = new Conversation()
+  c.start(0)
+  assert.equal(c.linkLost('หลุด'), true)
+  assert.equal(c.mode, 'error')
+  assert.equal(c.errorText, 'หลุด')
+  c.stop(true, 1000) // the mic closes a moment later
+  assert.equal(c.mode, 'error')
+})
+
+test('losing the link changes nothing on Ready or while reading', () => {
+  const c = new Conversation()
+  assert.equal(c.linkLost('หลุด'), false)
+  assert.equal(c.mode, 'idle')
+  asked(c)
+  c.reply('q1', 'a')
+  assert.equal(c.linkLost('หลุด'), false)
+  assert.equal(c.shown?.id, 'q1')
+})
+
+test('while waiting, a lost link is named on the status line and the reply still shows after the reconnect', () => {
+  const c = new Conversation()
+  asked(c)
+  assert.equal(c.linkLost('หลุด'), false)
+  assert.equal(c.mode, 'waiting')
+  assert.equal(c.statusLine(12_000, { connected: false, pages: 1 }), 'x Relay offline · waiting 10s')
+  c.reply('q0', 'คำตอบเก่า')
+  assert.equal(c.mode, 'waiting')
+  c.reply('q1', 'คำตอบ')
+  assert.equal(c.shown?.id, 'q1')
+})
+
+test('after a lost link the wait ends if no reply comes, because the relay may have forgotten the question', () => {
+  const c = new Conversation()
+  asked(c) // asked at 2000
+  assert.equal(c.giveUp(2000 + LOST_WAIT_MS, 'ไม่มีคำตอบ'), false) // link never lost: the relay reports its own timeout
+  c.linkLost('หลุด')
+  assert.equal(c.giveUp(1999 + LOST_WAIT_MS, 'ไม่มีคำตอบ'), false)
+  assert.equal(c.giveUp(2000 + LOST_WAIT_MS, 'ไม่มีคำตอบ'), true)
+  assert.equal(c.mode, 'error')
+  assert.equal(c.giveUp(9000 + LOST_WAIT_MS, 'ไม่มีคำตอบ'), false)
+  c.reply('q1', 'มาช้า')
+  assert.equal(c.shown?.id, 'q1')
+})
+
+test('giving up never interrupts a recording or a newer question', () => {
+  const c = new Conversation()
+  asked(c)
+  c.linkLost('หลุด')
+  c.start(5000)
+  assert.equal(c.giveUp(10 * LOST_WAIT_MS, 'x'), false)
+  c.stop(true, 10 * LOST_WAIT_MS)
+  assert.equal(c.giveUp(10 * LOST_WAIT_MS, 'x'), false)
+  c.sent('q2', 'ใหม่')
+  assert.equal(c.giveUp(20 * LOST_WAIT_MS, 'x'), false)
+  assert.equal(c.mode, 'waiting')
+})
+
+test('losing the link while transcribing: the answer to that question still takes the screen', () => {
+  const c = new Conversation()
+  asked(c, 'q1')
+  c.reply('q1', 'ack')
+  c.start(5000)
+  c.stop(true, 7000)
+  assert.equal(c.linkLost('หลุด'), false)
+  assert.equal(c.mode, 'error') // "sent" is lost with the link, so waiting for it would never end
+  c.reply('q1', 'ack\n\nตอบ 1')
+  c.reply('q2', 'ตอบ 2', 'ถาม 2') // an id this app never saw: the question that was cut off
+  assert.equal(c.shown?.id, 'q2')
+})
+
+test('losing the link during a recording keeps the earlier awaited reply first in line', () => {
+  const c = new Conversation()
+  asked(c, 'q1')
+  c.start(5000)
+  c.linkLost('หลุด')
+  c.reply('q0', 'เก่า')
+  c.reply('q1', 'คำตอบ')
+  assert.equal(c.shown?.id, 'q1')
+})
+
+test('a question backed out of before the link was lost does not swallow the next one', () => {
+  const c = new Conversation()
+  c.start(0)
+  c.stop(true, 1000)
+  c.back() // its "sent" will never come
+  c.linkLost('หลุด')
+  asked(c, 'q2', 'ใหม่', 5000)
+  assert.equal(c.mode, 'waiting')
+  assert.equal(c.awaiting, 'q2')
 })

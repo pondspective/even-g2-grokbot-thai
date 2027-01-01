@@ -22,11 +22,20 @@
       label { font-size: 13px; color: #aaa; display: grid; gap: 4px; }
       input, select, button { font-size: 15px; padding: 8px; border-radius: 6px; border: 1px solid #444; background: #1c1c1c; color: #eee; }
       button { background: #2d6cdf; border: 0; }
+      button:disabled { opacity: .45; }
       #preview canvas { width: 100%; image-rendering: pixelated; border: 1px solid #333; background: #000; filter: sepia(1) hue-rotate(60deg) saturate(4); }
+      #stt-pick, #live-pick { margin: 0 0 8px; }
+      label.check { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; color: #eee; }
+      label.check input { width: 20px; height: 20px; margin: 0; flex: none; }
+      label.check small { display: block; color: #aaa; }
+      label.check small.warn { color: #f0b429; }
+      label.check small[hidden] { display: none; }
+      #voice { margin: 0 0 12px; padding: 8px 10px; border: 1px solid #333; border-radius: 6px; font-size: 13px; display: grid; gap: 8px; }
+      #voice p { margin: 0; }
+      #voice-text { font-size: 16px; line-height: 1.6; color: #eee; }
       #stt { font-size: 13px; margin: 0 0 12px; padding: 8px 10px; border: 1px solid #333; border-radius: 6px; background: #1c1c1c; color: #aaa; line-height: 1.5; }
       #wake { font-size: 13px; margin: 0 0 12px; padding: 8px 10px; border: 1px solid #333; border-radius: 6px; background: #1c1c1c; color: #aaa; }
-      label.check { display: flex; align-items: center; gap: 8px; color: #eee; font-size: 15px; }
-      label.check input { width: 20px; height: 20px; padding: 0; }
+      #settings-menu label.check { align-items: center; margin: 0; font-size: 15px; }
       .note { margin: -4px 0 0 28px; font-size: 12px; color: #888; }
       #stt b { color: #eee; font-weight: 600; }
       #stt .warn { color: #f0b429; }
@@ -38,6 +47,42 @@
       <h1>Even G2 × Grok Bot (ภาษาไทย)</h1>
       <button id="open-settings" type="button" aria-label="Settings" title="Settings">⚙</button>
     </header>
+    <label id="stt-pick">Transcription engine
+      <select id="stt-select">
+        <option value="">Relay default</option>
+        <option value="mai">MAI-Transcribe 2.5 (Azure)</option>
+        <option value="paxa">Paxa Transcribe</option>
+        <option value="gpt">GPT-Transcribe (OpenAI)</option>
+        <option value="grok">Grok live text only</option>
+      </select>
+    </label>
+    <label id="live-pick">Streaming model
+      <select id="live-select">
+        <option value="">Relay default</option>
+        <option value="grok">Grok STT</option>
+        <option value="mai">MAI-Transcribe-2-Streaming</option>
+        <option value="off">Off (final pass only)</option>
+      </select>
+    </label>
+    <label class="check"><input id="only-me" type="checkbox" /> <span>Only my voice
+      <small>Mutes other people before transcription. May cut some of your words. Works best with a voice sample; without one it has no effect with the phone mic.</small></span>
+    </label>
+    <div id="voice">
+      <p id="voice-status" role="status"></p>
+      <p id="voice-text" lang="th" hidden>วันนี้อากาศดีมาก ฉันตื่นแต่เช้าแล้วออกไปเดินเล่นที่สวนใกล้บ้าน หลังจากนั้นก็กลับมาชงกาแฟ นั่งอ่านข่าว แล้วเริ่มทำงานตามแผนที่วางไว้ ตอนเย็นตั้งใจว่าจะไปวิ่ง แล้วค่อยกลับมาทำอาหารกินกับครอบครัว</p>
+      <div class="actions">
+        <button id="voice-forget" type="button" class="secondary">Delete sample</button>
+        <button id="voice-record" type="button">Record my voice (15 s)</button>
+      </div>
+      <label>Strictness: <output id="voice-min-out"></output>
+        <input id="voice-min" type="range" min="0.1" max="0.6" step="0.01" />
+        <small>Higher blocks more of other people, but may cut more of you. The log shows the scores.</small>
+      </label>
+    </div>
+    <label class="check"><input id="confirm" type="checkbox" /> <span>Time to stop a question
+      <small>Shows each question for 2 seconds before it goes to the Bot. Swipe or double tap to stop it.</small>
+      <small id="confirm-warn" class="warn" role="status" hidden>The connected relay is too old for this: questions are sent at once.</small></span>
+    </label>
     <div id="stt">STT: connecting…</div>
     <div id="wake">Wake word: …</div>
     <div id="preview"></div>

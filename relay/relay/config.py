@@ -33,8 +33,9 @@ class Settings:
         default_factory=lambda: tuple(t.strip() for t in _env("STT_KEYTERMS").split(",") if t.strip())
     )
 
-    # Live text while you talk: "grok" (default, xAI streaming STT) or "mai" (MAI-Transcribe-2-Streaming through
-    # the Azure Speech SDK, public preview). "mai" reuses AZURE_SPEECH_KEY and needs a region.
+    # Live text while you talk: "grok" (default, xAI streaming STT), "mai" (MAI-Transcribe-2-Streaming
+    # through the Azure Speech SDK, public preview), or "off" (no live text; the whole clip goes to the
+    # final pass). "mai" reuses AZURE_SPEECH_KEY and needs a region. The phone can override this per utterance.
     live_stt: str = field(default_factory=lambda: _env("LIVE_STT", "grok").lower())
 
     # Second pass on the whole clip after you let go: "mai" (Azure MAI-Transcribe), "paxa" (Paxa STT Lite)
@@ -53,10 +54,15 @@ class Settings:
 
     paxa_api_key: str = field(default_factory=lambda: _env("PAXA_API_KEY"))
     paxa_url: str = field(default_factory=lambda: _env("PAXA_URL", "https://api.paxalabs.com/v1/stt"))
-    paxa_model: str = field(default_factory=lambda: _env("PAXA_MODEL", "paxa-stt-lite-v1-preview"))
+    paxa_model: str = field(default_factory=lambda: _env("PAXA_MODEL", "paxa-transcribe-v1"))
     # Optional Paxa knobs: style "verbatim"|"clean", convention "spoken"|"written" (Thai only). Empty = API default.
     paxa_style: str = field(default_factory=lambda: _env("PAXA_STYLE"))
     paxa_convention: str = field(default_factory=lambda: _env("PAXA_CONVENTION"))
+    # OpenAI gpt-transcribe (final pass, optional).
+    openai_api_key: str = field(default_factory=lambda: _env("OPENAI_API_KEY") or _env("OPEN_AI_API_KEY"))
+    openai_url: str = field(default_factory=lambda: _env("OPENAI_STT_URL", "https://api.openai.com/v1/audio/transcriptions"))
+    openai_model: str = field(default_factory=lambda: _env("OPENAI_STT_MODEL", "gpt-transcribe"))
+    openai_timeout_s: float = field(default_factory=lambda: float(_env("OPENAI_STT_TIMEOUT_S", "20")))
     paxa_timeout_s: float = field(default_factory=lambda: float(_env("PAXA_TIMEOUT_S", "20")))
 
     # Keep the last N utterances (audio + both transcripts) in memory for GET /debug/recordings.zip.
@@ -86,6 +92,9 @@ class Settings:
     # After the Bot's first reply, keep appending its follow-up messages (it often sends an ack first).
     grokchat_followup_quiet_s: float = field(default_factory=lambda: float(_env("GROKCHAT_FOLLOWUP_QUIET_S", "30")))
     grokchat_followup_max_s: float = field(default_factory=lambda: float(_env("GROKCHAT_FOLLOWUP_MAX_S", "60")))
+    # After that window, keep watching (slower) for a reply to a long background task. 0 = off.
+    grokchat_late_max_s: float = field(default_factory=lambda: float(_env("GROKCHAT_LATE_MAX_S", "1800")))
+    grokchat_late_poll_s: float = field(default_factory=lambda: _poll_s(_env("GROKCHAT_LATE_POLL_S", "5")))
 
     xai_chat_url: str = field(
         default_factory=lambda: _env("XAI_CHAT_URL", "https://api.x.ai/v1/chat/completions")
@@ -98,14 +107,37 @@ class Settings:
         default_factory=lambda: tuple(h.strip() for h in _env("MCP_ALLOWED_HOSTS").split(",") if h.strip())
     )
 
+    def keyed(self, name: str) -> bool:
+        return bool({
+            "mai": self.azure_speech_key and self.azure_speech_endpoint,
+            "paxa": self.paxa_api_key,
+            "gpt": self.openai_api_key,
+        }.get(name))
+
+    def final_chain_for(self, pick: str | None = None) -> list[str]:
+        """Engines to try on the whole clip, in order. `pick` is the phone's choice (mai, paxa, gpt, grok);
+        anything else means the relay default. The chosen engine goes first; for mai/paxa the other is a keyed backup."""
+        choice = pick if pick in ("mai", "paxa", "gpt", "grok") else self.final_stt
+        if choice == "gpt":
+            return ["gpt"]
+        if choice in ("mai", "paxa"):
+            other = "paxa" if choice == "mai" else "mai"
+            return [choice] + ([other] if other == "paxa" and self.keyed(other) else [])
+        return []
+
     @property
     def final_chain(self) -> list[str]:
-        """Engines to try on the whole clip, in order: MAI first, Paxa second (if keyed), else the chosen one."""
-        if self.final_stt in ("mai", "paxa"):
-            other = "paxa" if self.final_stt == "mai" else "mai"
-            keyed = {"mai": self.azure_speech_key and self.azure_speech_endpoint, "paxa": self.paxa_api_key}
-            return [self.final_stt] + ([other] if other == "paxa" and keyed[other] else [])
-        return []
+        return self.final_chain_for(None)
+
+    def live_engine(self, pick: str | None = None) -> str:
+        """Streaming model for one utterance. `pick` is the phone's choice (grok, mai, off);
+        anything else means the relay default. Unknown defaults count as grok. off opens no live session."""
+        choice = pick if pick in ("grok", "mai", "off") else self.live_stt
+        if choice == "mai":
+            return "mai"
+        if choice == "off":
+            return "off"
+        return "grok"
 
     def missing(self) -> list[str]:
         """Names of required settings that are empty, for a clear startup error."""

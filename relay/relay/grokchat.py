@@ -224,19 +224,30 @@ class GrokChat:
             yield more
 
     async def _followups(self, chat: dict, turn: int, last_seq: int) -> AsyncIterator[str]:
+        """Tight polling right after the first reply, then slow polling for late (background-task) replies."""
         first_at = last_at = time.monotonic()
+        late = False
+        late_until = 0.0
         while True:
-            await asyncio.sleep(self.s.grokchat_poll_s)
+            await asyncio.sleep(max(self.s.grokchat_poll_s, self.s.grokchat_late_poll_s) if late else self.s.grokchat_poll_s)
             now = time.monotonic()
-            if (
-                self._turn != turn
-                or now - last_at >= self.s.grokchat_followup_quiet_s
+            if self._turn != turn:
+                return
+            if not late and (
+                now - last_at >= self.s.grokchat_followup_quiet_s
                 or now - first_at >= self.s.grokchat_followup_max_s
             ):
+                # Issue #7: a long background task replies well after this window; keep watching, slower.
+                late = True
+                late_until = now + self.s.grokchat_late_max_s
+            if late and now >= late_until:
                 return
             try:
                 entries = await self._entries(chat)
             except BotError as exc:
+                if late:
+                    log.warning("Late-reply poll failed, will retry: %s", exc)
+                    continue
                 log.warning("Follow-up poll failed, stopping follow-ups: %s", exc)
                 return
             for entry in sorted(entries, key=lambda e: _num(e, "seq")):
