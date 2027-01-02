@@ -30,6 +30,9 @@ import {
   BODY_Y, FOOTER_H, HEADER_H, LINES_PER_PAGE, SCREEN_H, SCREEN_W, TILE_H, TILE_W, type ScreenModel,
   loadFonts, paginate, renderGray, samePixels, splitTiles, wrapText,
 } from './render'
+import { HOME_START, hintText, notices, statusText, type Group, type HomeState } from './home'
+import { KEEP_LINES, buildReport } from './report'
+import { version } from '../app.json'
 import { RelayClient, type RelayMessage } from './relay'
 import { Conversation, replyBody, type HeldAnswer, type Reply } from './convo'
 import { MicMeter } from './meter'
@@ -208,54 +211,102 @@ function liveLabel(k?: string): string {
   return sttName(k)
 }
 
-function sttIndicator() {
+function sttIndicator(home: HomePage) {
   const el = document.getElementById('stt')
   let relayLive: string | undefined // streaming model the relay uses when the phone picks nothing
   let relayDefault: string | undefined // final pass the relay uses when the phone picks nothing
   let pick = '' // the phone's final-pass choice, '' = relay default
   let livePick = '' // the phone's streaming-model choice, '' = relay default
   let lastUsed: string | undefined // engine behind the most recent transcript
+  let fellBack = false // that engine was not the chosen one
   let connected = false
   const configured = () => pick || relayDefault
   const liveNow = () => livePick || relayLive
   const render = () => {
-    if (!el) return
     const final = configured()
+    // Off plus "Grok live text only" has nothing left to transcribe with.
+    const noFinal = liveNow() === 'off' && (!final || final === 'grok')
+    home.set({ fellBack, noFinal })
+    if (!el) return
     if (!connected && !final) { el.textContent = 'STT: ยังไม่เชื่อมต่อ relay'; return }
     const live = liveNow()
     const used = lastUsed
-      ? ` · ครั้งล่าสุด: <b>${sttName(lastUsed)}</b>${final && lastUsed !== final ? ' <span class="warn">(สำรอง/fallback)</span>' : ''}`
+      ? ` · ครั้งล่าสุด: <b>${sttName(lastUsed)}</b>${fellBack ? ' <span class="warn">(สำรอง/fallback)</span>' : ''}`
       : ''
-    // Off plus "Grok live text only" has nothing left to transcribe with.
-    const offGap = live === 'off' && (!final || final === 'grok') ? ' <span class="warn">(no final pass)</span>' : ''
+    const offGap = noFinal ? ' <span class="warn">(no final pass)</span>' : ''
     el.innerHTML = `STT สด: <b>${liveLabel(live)}</b> → ฉบับสุดท้าย: <b>${final === 'grok' ? STT_NAMES.grok : sttName(final)}</b>${offGap}${used}`
   }
   return {
     ready(final?: string, liveEngine?: string) { relayDefault = final; relayLive = liveEngine; connected = true; render() },
-    pick(value: string) { pick = value; render() },
+    pick(value: string) { pick = value; fellBack = false; render() },
     pickLive(value: string) { livePick = value; render() },
-    used(engine?: string) { lastUsed = engine; render() },
+    used(engine?: string) {
+      const final = configured()
+      lastUsed = engine
+      fellBack = !!engine && !!final && engine !== final
+      render()
+    },
     connection(ok: boolean) { connected = ok; render() },
   }
 }
 
+// ---------------------------------------------------------------- home page status and notices
+type HomePage = ReturnType<typeof homePage>
+
+function homePage() {
+  const status = document.getElementById('status')
+  const text = document.getElementById('status-text')
+  const hint = document.getElementById('hint')
+  const list = document.getElementById('notices')
+  let state: HomeState = HOME_START
+  let shown = '' // rebuild the notices only when they change, so a screen reader doesn't repeat them
+  const render = () => {
+    if (status) status.dataset.link = state.fatal || !state.setUp || state.link === 'off' ? 'bad' : state.link
+    if (text && text.textContent !== statusText(state)) text.textContent = statusText(state)
+    if (hint) hint.textContent = hintText(state)
+    const all = notices(state)
+    const key = JSON.stringify(all)
+    if (!list || key === shown) return
+    shown = key
+    list.replaceChildren(...all.map(n => {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.className = 'notice'
+      const words = document.createElement('span')
+      words.textContent = n.text
+      b.append(words, 'Open')
+      b.addEventListener('click', () => openSettings(n.opens))
+      return b
+    }))
+  }
+  return { set(part: Partial<HomeState>) { state = { ...state, ...part }; render() } }
+}
+const home = homePage()
+
 // ---------------------------------------------------------------- app
 async function main() {
   const log = phoneLog()
+  let loaded: Settings | undefined
+  bindCopyLog(() => loaded)
   window.addEventListener('error', e => log(`uncaught: ${e.message} @ ${e.filename}:${e.lineno}`))
   window.addEventListener('unhandledrejection', e => log(`unhandled rejection: ${e.reason}`))
   log(`page loaded (${navigator.userAgent.slice(0, 80)})`)
-  const sttInfo = sttIndicator()
+  const sttInfo = sttIndicator(home)
   const fontsReady = loadFonts() // in parallel with the bridge; needed before any canvas text
   const bridge = await waitForEvenAppBridge()
   const settings = await loadSettings(bridge)
+  loaded = settings
+  home.set({
+    setUp: !!settings.relayUrl && !!settings.token, wakeLabel: WAKE_LABEL,
+    onlyMe: settings.onlyMe, voiceprint: !!settings.voiceprint,
+  })
   bindSettingsForm(bridge, settings)
   bindSttPicker(bridge, settings, sttInfo)
   bindLivePicker(bridge, settings, sttInfo)
   bindOnlyMe(bridge, settings)
   const confirmUi = bindConfirm(bridge, settings)
   // Nothing to connect to yet: show the settings menu instead of a bare page.
-  if (!settings.relayUrl || !settings.token) openSettings()
+  if (!settings.relayUrl || !settings.token) openSettings('set-connection')
   // Also covers a token that came from VITE_RELAY_TOKEN and was never saved through the form.
   if (settings.token) void syncWidgetToken(bridge, settings.token).then(ok => { if (!ok) log('widget token not saved') })
   await fontsReady
@@ -264,7 +315,9 @@ async function main() {
   canvas.width = SCREEN_W
   canvas.height = SCREEN_H
   const ctx = canvas.getContext('2d', { willReadFrequently: true })!
-  document.getElementById('preview')?.appendChild(canvas) // phone shows what the glasses show
+  const preview = document.getElementById('preview')
+  preview?.appendChild(canvas) // phone shows what the glasses show
+  if (preview) preview.hidden = settings.display === 'text' // the glasses draw the text themselves, so the canvas stays empty
 
   let relayHolds: boolean | undefined // the relay can hold a question for "swipe to stop"; undefined until it says
   let relayMatches = false // the relay can match voices (voice.py)
@@ -329,6 +382,7 @@ async function main() {
     log(`rebuild page (${name}): ${rebuilt}`)
     if (rebuilt) { pageOk = true; break }
   }
+  home.set({ glassesFailed: !pageOk })
   if (!pageOk) log('glasses page failed: try Display = Text, or check the glasses are connected')
 
   // ---- drawing: only the newest frame is sent, only text and tiles that changed
@@ -450,6 +504,7 @@ async function main() {
         relayMatches = m.voice === true
         relayHolds = m.confirm === true
         confirmUi.relay(relayHolds)
+        home.set({ relayMatches })
         voiceUi.render()
         relay?.sendJson({ type: 'last' }) // send again what we may have missed; repeats are ignored below
         break
@@ -508,6 +563,7 @@ async function main() {
     relay = new RelayClient(settings.relayUrl, settings.token, onRelay, ok => {
       log(ok ? 'relay connected' : 'relay disconnected')
       sttInfo.connection(ok)
+      home.set(ok ? { link: 'on' } : { link: 'off', relayMatches: undefined })
       if (!ok) { relayMatches = false; relayHolds = undefined; confirmUi.relay(undefined); voiceUi.linkLost() }
       if (!ok && convo.linkLost(T.linkLost, T.linkLostHeld)) void stopListening(false)
       draw()
@@ -601,7 +657,10 @@ async function main() {
 
   // ---- wake word ("Hey Jarvis"), on-device. Off in settings: nothing here loads or runs.
   const wakeEl = document.getElementById('wake')
-  const wakeStatus = (s: string) => { if (wakeEl) wakeEl.textContent = `Wake word: ${s}` }
+  const wakeStatus = (wake: HomeState['wake'], s: string) => {
+    if (wakeEl) wakeEl.textContent = `Wake word: ${s}`
+    home.set({ wake })
+  }
 
   /** Open or close the mic the wake word keeps open between recordings. */
   async function holdMic(open: boolean) {
@@ -615,9 +674,9 @@ async function main() {
         // A timed-out "on" may still land later: make sure the mic ends up off, as startListening does.
         void link('mic off', LIMIT.mic, () => bridge.audioControl(false)).catch(e => log(`${e}`))
         log('wake word: mic did not open')
-        wakeStatus('paused: the mic did not open (tries again when the app comes back on screen)')
+        wakeStatus('problem', 'paused: the mic did not open (tries again when the app comes back on screen)')
         draw()
-      } else { log('wake: mic open'); wakeStatus(`listening for "${WAKE_LABEL}"`) }
+      } else { log('wake: mic open'); wakeStatus('listening', `listening for "${WAKE_LABEL}"`) }
       return
     }
     if (!micHeld) return
@@ -645,7 +704,7 @@ async function main() {
   }
 
   async function startHandsFree() {
-    wakeStatus('loading…')
+    wakeStatus('loading', 'loading…')
     try {
       const engine = await loadEngine()
       const r = await engine.probe()
@@ -671,23 +730,23 @@ async function main() {
         },
         onError: e => {
           log(`wake word stopped: ${e}`)
-          wakeStatus(`failed: ${e}`)
+          wakeStatus('problem', `failed: ${e}`)
           handsFree = undefined
           void holdMic(false)
           draw()
         },
       })
-      wakeStatus(`listening for "${WAKE_LABEL}"`)
+      wakeStatus('listening', `listening for "${WAKE_LABEL}"`)
       draw()
       await holdMic(true)
     } catch (e) {
       log(`wake word failed to load: ${e}`)
-      wakeStatus(`failed: ${e}`)
+      wakeStatus('problem', `failed: ${e}`)
     }
   }
 
-  if (!settings.wakeWord) wakeStatus('off')
-  else if (!pageOk) wakeStatus('off (no glasses page)')
+  if (!settings.wakeWord) wakeStatus('off', 'off')
+  else if (!pageOk) wakeStatus('off', 'off (no glasses page)')
   else void startHandsFree()
   window.addEventListener('pagehide', () => { if (micHeld) void bridge.audioControl(false) })
 
@@ -778,28 +837,76 @@ async function main() {
 }
 
 // ---------------------------------------------------------------- phone-side page helpers
+const logLines: string[] = [] // newest first; longer than what the page shows
+
 function phoneLog(): (s: string) => void {
   const el = document.getElementById('log')
   return (s: string) => {
     console.log('[g2grok]', s)
     // Dev only: also to the dev server's dev-log.txt, which survives a crash (vite.config.ts).
     if (import.meta.env.DEV) void fetch('./__log', { method: 'POST', body: s, keepalive: true }).catch(() => {})
-    if (el) el.textContent = `${new Date().toLocaleTimeString()} ${s}\n${el.textContent ?? ''}`.slice(0, 4000)
+    const line = `${new Date().toLocaleTimeString()} ${s}`
+    logLines.unshift(line)
+    if (logLines.length > KEEP_LINES) logLines.pop()
+    if (el) el.textContent = `${line}\n${el.textContent ?? ''}`.slice(0, 4000)
   }
 }
 
-function openSettings() {
-  const dlg = document.getElementById('settings-menu') as HTMLDialogElement | null
-  if (dlg && !dlg.open) dlg.showModal()
+/** "Copy log" in Settings. Bound before anything can fail, so it also works when the app did not start. */
+function bindCopyLog(settings: () => Settings | undefined) {
+  const button = document.getElementById('copy-log')
+  const status = document.getElementById('copy-status')
+  const words = (id: string) => document.getElementById(id)?.textContent ?? ''
+  button?.addEventListener('click', async () => {
+    const text = buildReport({
+      version, at: new Date(), agent: navigator.userAgent, settings: settings(), lines: logLines,
+      state: [
+        `status: ${words('status-text')}`,
+        ...[...document.querySelectorAll('#notices .notice span')].map(n => `notice: ${n.textContent}`),
+        words('stt'), words('wake'),
+      ],
+    })
+    const ok = await copyText(text)
+    if (status) status.textContent = ok ? `Copied ${logLines.length} lines. Paste them in your message.` : 'Copying was blocked. Press and hold the log to select it.'
+  })
 }
 
-/** Persist one home-page choice. It applies to the next utterance; the page does not reload. */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch { /* no clipboard API on a plain http page (the QR code), or not allowed: use the old way */ }
+  const box = document.createElement('textarea')
+  box.value = text
+  box.readOnly = true // no keyboard
+  box.style.cssText = 'position:fixed;top:0;left:0;opacity:0'
+  // Inside the dialog: everything outside an open dialog can't be selected.
+  ;(document.getElementById('settings-menu') ?? document.body).append(box)
+  box.focus({ preventScroll: true })
+  box.setSelectionRange(0, text.length)
+  let ok = false
+  try { ok = document.execCommand('copy') } catch { /* stays false */ }
+  box.remove()
+  document.getElementById('copy-log')?.focus({ preventScroll: true })
+  return ok
+}
+
+/** Open Settings, at one group if given. */
+function openSettings(group?: Group) {
+  const dlg = document.getElementById('settings-menu') as HTMLDialogElement | null
+  if (!dlg) return
+  if (!dlg.open) dlg.showModal()
+  if (group) document.getElementById(group)?.scrollIntoView()
+  else dlg.scrollTop = 0
+}
+
+/** Persist one choice that needs no restart. It applies to the next utterance; the page does not reload. */
 function saveChoice(bridge: EvenAppBridge, s: Settings): void {
   void link('save settings', LIMIT.storage, () => bridge.setLocalStorage(CFG_KEY, JSON.stringify(s)))
     .then(ok => { if (!ok) console.warn('[g2grok] could not save the choice') }, () => console.warn('[g2grok] could not save the choice'))
 }
 
-/** Home-page dropdown for the final-pass engine: applies to the next utterance, no restart. */
+/** Settings dropdown for the final-pass engine: applies to the next utterance, no restart. */
 function bindSttPicker(bridge: EvenAppBridge, s: Settings, info: ReturnType<typeof sttIndicator>) {
   const sel = document.getElementById('stt-select') as HTMLSelectElement | null
   if (!sel) return
@@ -812,7 +919,7 @@ function bindSttPicker(bridge: EvenAppBridge, s: Settings, info: ReturnType<type
   })
 }
 
-/** Home-page dropdown for the streaming model, including Off. Same save path as the final-pass engine. */
+/** Settings dropdown for the streaming model, including Off. Same save path as the final-pass engine. */
 function bindLivePicker(bridge: EvenAppBridge, s: Settings, info: ReturnType<typeof sttIndicator>) {
   const sel = document.getElementById('live-select') as HTMLSelectElement | null
   if (!sel) return
@@ -832,6 +939,7 @@ function bindOnlyMe(bridge: EvenAppBridge, s: Settings) {
   box.checked = s.onlyMe
   box.addEventListener('change', () => {
     s.onlyMe = box.checked
+    home.set({ onlyMe: s.onlyMe })
     saveChoice(bridge, s)
   })
 }
@@ -860,7 +968,7 @@ const SAMPLE_ERRORS: Record<string, string> = {
   unavailable: 'This relay cannot match voices.',
 }
 
-/** Home-page voice sample for "Only my voice". The relay turns it into a voiceprint, which is saved only on this phone. */
+/** The voice sample in Settings, for "Only my voice". The relay turns it into a voiceprint, which is saved only on this phone. */
 function bindVoice(bridge: EvenAppBridge, s: Settings, o: {
   ready: () => boolean; micHeld: () => boolean; canMatch: () => boolean; send: (m: object) => boolean; log: (s: string) => void
 }) {
@@ -880,6 +988,7 @@ function bindVoice(bridge: EvenAppBridge, s: Settings, o: {
     forget.hidden = !s.voiceprint
     forget.disabled = busy
     minOut.textContent = s.voiceMin.toFixed(2)
+    home.set({ voiceprint: !!s.voiceprint })
     status.textContent = state === 'recording' ? `Read this aloud: ${Math.max(0, Math.ceil((endsAt - Date.now()) / 1000))} s left`
       : state === 'opening' ? 'Opening the microphone…'
       : busy ? 'Checking the sample…'
@@ -932,6 +1041,8 @@ function bindVoice(bridge: EvenAppBridge, s: Settings, o: {
   min.value = String(s.voiceMin)
   min.addEventListener('input', () => { s.voiceMin = asVoiceMin(Number(min.value)); render() })
   min.addEventListener('change', () => saveChoice(bridge, s))
+  // The text to read is in Settings: leaving it gives up the sample.
+  document.getElementById('settings-menu')?.addEventListener('close', () => void stop(false))
   render()
   return {
     render,
@@ -956,25 +1067,40 @@ function bindSettingsForm(bridge: EvenAppBridge, s: Settings) {
   const form = document.getElementById('settings') as HTMLFormElement | null
   if (!form) return
   const field = (n: string) => form.elements.namedItem(n) as HTMLInputElement | HTMLSelectElement
-  field('relayUrl').value = s.relayUrl
-  field('token').value = s.token
-  field('display').value = s.display
-  field('mic').value = s.mic
   const wakeBox = form.elements.namedItem('wakeWord') as HTMLInputElement
-  wakeBox.checked = s.wakeWord
+  const read = () => ({
+    relayUrl: field('relayUrl').value.trim(),
+    token: field('token').value.trim(),
+    display: field('display').value as DisplayMode,
+    mic: field('mic').value as Settings['mic'],
+    wakeWord: wakeBox.checked,
+  })
+  const bar = document.getElementById('save-bar')
+  /** These settings need a restart, so the bar that offers it shows only when one was changed. */
+  const check = () => {
+    const now = read()
+    const unsaved = (Object.keys(now) as Array<keyof typeof now>).some(k => now[k] !== s[k])
+    if (bar) bar.hidden = !unsaved
+    home.set({ unsaved })
+  }
+  const fill = () => {
+    field('relayUrl').value = s.relayUrl
+    field('token').value = s.token
+    field('display').value = s.display
+    field('mic').value = s.mic
+    wakeBox.checked = s.wakeWord
+    check()
+  }
+  fill()
+  form.addEventListener('input', check)
+  form.addEventListener('change', check)
   const dlg = document.getElementById('settings-menu') as HTMLDialogElement | null
-  document.getElementById('open-settings')?.addEventListener('click', openSettings)
+  document.getElementById('open-settings')?.addEventListener('click', () => openSettings())
   document.getElementById('close-settings')?.addEventListener('click', () => dlg?.close())
+  document.getElementById('discard-settings')?.addEventListener('click', fill)
   form.addEventListener('submit', async ev => {
     ev.preventDefault()
-    const next: Settings = {
-      ...s, // what is set on the home page, not in this dialog
-      relayUrl: field('relayUrl').value.trim(),
-      token: field('token').value.trim(),
-      display: field('display').value as DisplayMode,
-      mic: field('mic').value as Settings['mic'],
-      wakeWord: wakeBox.checked,
-    }
+    const next: Settings = { ...s, ...read() } // s: what applies without a restart
     const saved = await link('save settings', LIMIT.storage, () => bridge.setLocalStorage(CFG_KEY, JSON.stringify(next)))
       .catch(e => { console.warn('[g2grok]', `${e}`); return false })
     if (!saved) console.warn('[g2grok] could not save the settings')
@@ -985,6 +1111,8 @@ function bindSettingsForm(bridge: EvenAppBridge, s: Settings) {
 
 main().catch(err => {
   console.error(err)
+  logLines.unshift(`fatal: ${err}`, ...(err instanceof Error && err.stack ? [err.stack] : []))
   const el = document.getElementById('log')
-  if (el) el.textContent = `fatal: ${err}`
+  if (el) el.textContent = `fatal: ${err}\n${el.textContent ?? ''}`
+  home.set({ fatal: `${err}` })
 })

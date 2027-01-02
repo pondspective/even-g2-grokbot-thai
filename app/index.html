@@ -9,109 +9,187 @@
       @font-face { font-family: "Google Sans"; font-weight: 400 700; font-display: swap; src: url(./fonts/google-sans-thai.woff2) format("woff2"); unicode-range: U+02D7, U+0303, U+0331, U+0E01-0E5B, U+200C-200D, U+25CC; }
       @font-face { font-family: "Google Sans"; font-weight: 400 700; font-display: swap; src: url(./fonts/google-sans-latin-ext.woff2) format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
       @font-face { font-family: "Google Sans"; font-weight: 400 700; font-display: swap; src: url(./fonts/google-sans-latin.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
-      body { font-family: "Google Sans", -apple-system, "Noto Sans Thai", sans-serif; margin: 16px; background: #111; color: #eee; }
-      header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 12px; }
-      h1 { font-size: 18px; margin: 0; }
-      #open-settings { background: #1c1c1c; border: 1px solid #444; padding: 6px 10px; line-height: 1; }
-      dialog { background: #161616; color: #eee; border: 1px solid #444; border-radius: 10px; padding: 16px; width: min(92vw, 420px); }
-      dialog::backdrop { background: rgba(0, 0, 0, .6); }
-      dialog h2 { font-size: 16px; margin: 0 0 12px; }
-      form { display: grid; gap: 8px; }
-      .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 4px; }
-      button.secondary { background: #1c1c1c; border: 1px solid #444; }
-      label { font-size: 13px; color: #aaa; display: grid; gap: 4px; }
-      input, select, button { font-size: 15px; padding: 8px; border-radius: 6px; border: 1px solid #444; background: #1c1c1c; color: #eee; }
-      button { background: #2d6cdf; border: 0; }
-      button:disabled { opacity: .45; }
-      #preview canvas { width: 100%; image-rendering: pixelated; border: 1px solid #333; background: #000; filter: sepia(1) hue-rotate(60deg) saturate(4); }
-      #stt-pick, #live-pick { margin: 0 0 8px; }
-      label.check { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; color: #eee; }
-      label.check input { width: 20px; height: 20px; margin: 0; flex: none; }
-      label.check small { display: block; color: #aaa; }
-      label.check small.warn { color: #f0b429; }
-      label.check small[hidden] { display: none; }
-      #voice { margin: 0 0 12px; padding: 8px 10px; border: 1px solid #333; border-radius: 6px; font-size: 13px; display: grid; gap: 8px; }
-      #voice p { margin: 0; }
-      #voice-text { font-size: 16px; line-height: 1.6; color: #eee; }
-      #stt { font-size: 13px; margin: 0 0 12px; padding: 8px 10px; border: 1px solid #333; border-radius: 6px; background: #1c1c1c; color: #aaa; line-height: 1.5; }
-      #wake { font-size: 13px; margin: 0 0 12px; padding: 8px 10px; border: 1px solid #333; border-radius: 6px; background: #1c1c1c; color: #aaa; }
-      #settings-menu label.check { align-items: center; margin: 0; font-size: 15px; }
-      .note { margin: -4px 0 0 28px; font-size: 12px; color: #888; }
-      #stt b { color: #eee; font-weight: 600; }
-      #stt .warn { color: #f0b429; }
-      #log { font: 11px ui-monospace, monospace; white-space: pre-wrap; color: #8a8; max-height: 30vh; overflow: auto; }
+      /* Even Realities style: white, #F4F4F4, #232323, square corners, thin lines, yellow only as an accent.
+         Their display green belongs on the glasses, so here it appears only inside the preview. */
+      :root { color-scheme: light dark; --bg: #fff; --surface: #f4f4f4; --text: #232323; --dim: #6b6b6b; --line: #e2e2e2; --edge: #8a8a8a; --accent: #fef991; --ink: #232323; --bad: #b3261e; --on: #232323; --knob: #fef991; }
+      @media (prefers-color-scheme: dark) { :root { --bg: #111; --surface: #1c1c1c; --text: #fff; --dim: #a0a0a0; --line: #303030; --edge: #7a7a7a; --bad: #ff8a80; --on: #fef991; --knob: #232323; } }
+      * { box-sizing: border-box; }
+      [hidden] { display: none !important; }
+      body { margin: 0; background: var(--bg); color: var(--text); }
+      body, button, input, select { font-family: "Google Sans", -apple-system, "Noto Sans Thai", sans-serif; font-size: 16px; letter-spacing: -.01em; }
+      .wrap { max-width: 480px; margin: 0 auto; padding: 0 20px 40px; }
+      p { margin: 0; }
+      small { display: block; font-size: 13px; line-height: 1.4; color: var(--dim); letter-spacing: 0; }
+      svg { display: block; fill: currentColor; shape-rendering: crispEdges; }
+      :focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+
+      header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 4px; height: 56px; background: var(--bg); }
+      h1, header h2 { flex: 1; margin: 0; font-size: 20px; font-weight: 400; letter-spacing: -.03em; }
+      .icon { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; background: none; color: var(--text); cursor: pointer; }
+      header .icon:first-child { margin-left: -14px; }
+      header .icon:last-child { margin-right: -12px; }
+
+      #status { display: flex; align-items: center; gap: 8px; min-height: 40px; }
+      #status i { width: 8px; height: 8px; border: 1px solid var(--text); }
+      #status[data-link="on"] i { background: var(--text); }
+      #status[data-link="bad"] i { background: var(--bad); border-color: var(--bad); }
+      #hint { margin-left: auto; color: var(--dim); font-size: 14px; }
+      #preview { position: relative; isolation: isolate; aspect-ratio: 2; background: #000; }
+      #preview::after { content: ""; position: absolute; inset: 0; background: #3cfa44; mix-blend-mode: multiply; } /* the glasses' green */
+      #preview canvas { display: block; width: 100%; image-rendering: pixelated; }
+      #notices:not(:empty) { margin-top: 12px; display: grid; gap: 1px; }
+      .notice { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 10px 14px; border: 0; border-left: 3px solid var(--accent); background: var(--surface); color: var(--text); text-align: left; font-size: 14px; line-height: 1.4; cursor: pointer; }
+      .notice span { flex: 1; }
+
+      .row { display: flex; align-items: center; gap: 16px; padding: 16px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
+      .row > span { flex: 1; }
+      .row small { margin-top: 4px; }
+      .row small.warn { color: var(--bad); }
+      input[type="checkbox"] { appearance: none; flex: none; position: relative; width: 44px; height: 24px; margin: 0; border: 1px solid var(--edge); background: none; cursor: pointer; }
+      input[type="checkbox"]::before { content: ""; position: absolute; inset: 3px auto 3px 3px; width: 16px; background: var(--edge); transition: transform .15s; }
+      input[type="checkbox"]:checked { background: var(--on); border-color: var(--on); }
+      input[type="checkbox"]:checked::before { transform: translateX(20px); background: var(--knob); }
+      @media (prefers-reduced-motion: reduce) { input[type="checkbox"]::before { transition: none; } }
+
+      button.btn { min-height: 44px; padding: 8px 14px; border: 1px solid var(--accent); background: var(--accent); color: var(--ink); cursor: pointer; }
+      button.btn.quiet { border-color: var(--edge); background: none; color: var(--text); }
+      button.btn:disabled { opacity: .45; cursor: default; }
+      .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+      dialog { width: 100%; max-width: none; height: 100dvh; max-height: none; margin: 0; padding: 0; border: 0; background: var(--bg); color: var(--text); overflow-y: auto; }
+      section { padding-top: 28px; scroll-margin-top: 40px; }
+      section h3 { margin: 0; padding-bottom: 8px; border-bottom: 1px solid var(--line); font-size: 13px; font-weight: 400; letter-spacing: 0; color: var(--dim); }
+      .field { display: grid; gap: 8px; padding: 16px 0 0; }
+      input:not([type]), input[type="password"], select { width: 100%; height: 48px; padding: 0 14px; border: 1px solid transparent; border-radius: 0; background: var(--surface); color: var(--text); appearance: none; }
+      .pick { position: relative; }
+      .pick select { padding-right: 40px; }
+      .pick svg { position: absolute; right: 14px; top: 21px; pointer-events: none; }
+      .voice { display: grid; gap: 14px; padding-top: 16px; }
+      #voice-text { padding: 14px; background: var(--surface); font-size: 18px; line-height: 1.7; }
+      input[type="range"] { width: 100%; height: 28px; margin: 0; accent-color: var(--text); }
+      .value { display: flex; justify-content: space-between; }
+      .line { padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 14px; line-height: 1.5; color: var(--dim); }
+      .line b { color: var(--text); font-weight: 500; }
+      .line .warn { color: var(--bad); }
+      .log-head { display: flex; align-items: center; gap: 12px; padding: 12px 0; }
+      .log-head span { flex: 1; font-size: 13px; line-height: 1.4; color: var(--dim); }
+      #log { padding: 12px; min-height: 80px; max-height: 40vh; overflow: auto; background: var(--surface); color: var(--dim); font: 11px/1.5 ui-monospace, monospace; letter-spacing: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+      #save-bar { position: sticky; bottom: 0; background: var(--bg); border-top: 1px solid var(--line); }
+      #save-bar .wrap { display: flex; align-items: center; gap: 8px; padding-top: 12px; padding-bottom: 12px; }
+      #save-bar span { flex: 1; font-size: 14px; color: var(--dim); }
     </style>
   </head>
   <body>
-    <header>
-      <h1>Even G2 × Grok Bot (ภาษาไทย)</h1>
-      <button id="open-settings" type="button" aria-label="Settings" title="Settings">⚙</button>
-    </header>
-    <label id="stt-pick">Transcription engine
-      <select id="stt-select">
-        <option value="">Relay default</option>
-        <option value="mai">MAI-Transcribe 2.5 (Azure)</option>
-        <option value="paxa">Paxa Transcribe</option>
-        <option value="gpt">GPT-Transcribe (OpenAI)</option>
-        <option value="grok">Grok live text only</option>
-      </select>
-    </label>
-    <label id="live-pick">Streaming model
-      <select id="live-select">
-        <option value="">Relay default</option>
-        <option value="grok">Grok STT</option>
-        <option value="mai">MAI-Transcribe-2-Streaming</option>
-        <option value="off">Off (final pass only)</option>
-      </select>
-    </label>
-    <label class="check"><input id="only-me" type="checkbox" /> <span>Only my voice
-      <small>Mutes other people before transcription. May cut some of your words. Works best with a voice sample; without one it has no effect with the phone mic.</small></span>
-    </label>
-    <div id="voice">
-      <p id="voice-status" role="status"></p>
-      <p id="voice-text" lang="th" hidden>วันนี้อากาศดีมาก ฉันตื่นแต่เช้าแล้วออกไปเดินเล่นที่สวนใกล้บ้าน หลังจากนั้นก็กลับมาชงกาแฟ นั่งอ่านข่าว แล้วเริ่มทำงานตามแผนที่วางไว้ ตอนเย็นตั้งใจว่าจะไปวิ่ง แล้วค่อยกลับมาทำอาหารกินกับครอบครัว</p>
-      <div class="actions">
-        <button id="voice-forget" type="button" class="secondary">Delete sample</button>
-        <button id="voice-record" type="button">Record my voice (15 s)</button>
-      </div>
-      <label>Strictness: <output id="voice-min-out"></output>
-        <input id="voice-min" type="range" min="0.1" max="0.6" step="0.01" />
-        <small>Higher blocks more of other people, but may cut more of you. The log shows the scores.</small>
-      </label>
+    <div class="wrap">
+      <header>
+        <h1>Grok Bot ไทย</h1>
+        <button id="open-settings" class="icon" type="button" aria-label="Settings" title="Settings"><svg viewBox="0 0 12 11" width="24" height="22" aria-hidden="true"><path d="M0 2h7v1H0zM7 0h3v5H7zM10 2h2v1h-2zM0 8h2v1H0zM2 6h3v5H2zM5 8h7v1H5z"/></svg></button>
+      </header>
+      <main>
+        <div id="status"><i></i><span id="status-text" role="status">Connecting…</span><span id="hint"></span></div>
+        <div id="preview" role="img" aria-label="What the glasses show"></div>
+        <div id="notices" aria-live="polite"></div>
+        <label class="row"><span><span id="only-me-name">Only my voice</span>
+          <small id="only-me-about">Mutes other people before transcription. May cut some of your words.</small></span>
+          <input id="only-me" type="checkbox" role="switch" aria-labelledby="only-me-name" aria-describedby="only-me-about" />
+        </label>
+        <label class="row"><span><span id="confirm-name">Time to stop a question</span>
+          <small id="confirm-about">Shows each question for 2 seconds before it goes to the Bot. Swipe or double tap to stop it.</small>
+          <small id="confirm-warn" class="warn" role="status" hidden>The connected relay is too old for this: questions are sent at once.</small></span>
+          <input id="confirm" type="checkbox" role="switch" aria-labelledby="confirm-name" aria-describedby="confirm-about" />
+        </label>
+      </main>
     </div>
-    <label class="check"><input id="confirm" type="checkbox" /> <span>Time to stop a question
-      <small>Shows each question for 2 seconds before it goes to the Bot. Swipe or double tap to stop it.</small>
-      <small id="confirm-warn" class="warn" role="status" hidden>The connected relay is too old for this: questions are sent at once.</small></span>
-    </label>
-    <div id="stt">STT: connecting…</div>
-    <div id="wake">Wake word: …</div>
-    <div id="preview"></div>
+
     <dialog id="settings-menu" aria-labelledby="settings-title">
-    <h2 id="settings-title">Settings</h2>
-    <form id="settings">
-      <label>Relay URL <input name="relayUrl" placeholder="wss://your-relay.run.app/ws" /></label>
-      <label>Token <input name="token" type="password" autocomplete="off" /></label>
-      <label>Display
-        <select name="display">
-          <option value="image">Image (Thai drawn by phone, always works)</option>
-          <option value="text">Text (only if the glasses font has Thai)</option>
-        </select>
-      </label>
-      <label>Microphone
-        <select name="mic">
-          <option value="glasses">Glasses (4-mic array)</option>
-          <option value="phone">Phone</option>
-        </select>
-      </label>
-      <label class="check"><input type="checkbox" name="wakeWord" /> Listen for wake word ("Hey Jarvis")</label>
-      <p class="note">Off: the mic only opens while you tap or hold. Saves glasses battery.</p>
-      <div class="actions">
-        <button type="button" id="close-settings" class="secondary">Cancel</button>
-        <button type="submit">Save and restart</button>
+      <div class="wrap">
+        <header>
+          <button id="close-settings" class="icon" type="button" aria-label="Back" title="Back"><svg viewBox="0 0 5 9" width="10" height="18" aria-hidden="true"><path d="M4 0h1v1h-1zM3 1h1v1h-1zM2 2h1v1h-1zM1 3h1v1h-1zM0 4h1v1h-1zM1 5h1v1h-1zM2 6h1v1h-1zM3 7h1v1h-1zM4 8h1v1h-1z"/></svg></button>
+          <h2 id="settings-title">Settings</h2>
+        </header>
+
+        <section id="set-voice">
+          <h3>Voice</h3>
+          <div class="voice">
+            <p id="voice-status" role="status"></p>
+            <p id="voice-text" lang="th" hidden>วันนี้อากาศดีมาก ฉันตื่นแต่เช้าแล้วออกไปเดินเล่นที่สวนใกล้บ้าน หลังจากนั้นก็กลับมาชงกาแฟ นั่งอ่านข่าว แล้วเริ่มทำงานตามแผนที่วางไว้ ตอนเย็นตั้งใจว่าจะไปวิ่ง แล้วค่อยกลับมาทำอาหารกินกับครอบครัว</p>
+            <div class="actions">
+              <button id="voice-record" type="button" class="btn">Record my voice (15 s)</button>
+              <button id="voice-forget" type="button" class="btn quiet">Delete sample</button>
+            </div>
+            <small>Used by “Only my voice”. Without a sample it has no effect with the phone mic.</small>
+            <label><span class="value">Strictness <output id="voice-min-out"></output></span>
+              <input id="voice-min" type="range" min="0.1" max="0.6" step="0.01" />
+              <small>Higher blocks more of other people, but may cut more of you. The log shows the scores.</small>
+            </label>
+          </div>
+        </section>
+
+        <section id="set-stt">
+          <h3>Transcription</h3>
+          <label class="field">Transcription engine
+          <span class="pick"><select id="stt-select">
+            <option value="">Relay default</option>
+            <option value="mai">MAI-Transcribe 2.5 (Azure)</option>
+            <option value="paxa">Paxa Transcribe</option>
+            <option value="gpt">GPT-Transcribe (OpenAI)</option>
+            <option value="grok">Grok live text only</option>
+          </select><svg viewBox="0 0 7 4" width="14" height="8" aria-hidden="true"><path d="M0 0h1v1h-1zM1 1h1v1h-1zM2 2h1v1h-1zM3 3h1v1h-1zM4 2h1v1h-1zM5 1h1v1h-1zM6 0h1v1h-1z"/></svg></span>
+          </label>
+          <label class="field">Streaming model
+          <span class="pick"><select id="live-select">
+            <option value="">Relay default</option>
+            <option value="grok">Grok STT</option>
+            <option value="mai">MAI-Transcribe-2-Streaming</option>
+            <option value="off">Off (final pass only)</option>
+          </select><svg viewBox="0 0 7 4" width="14" height="8" aria-hidden="true"><path d="M0 0h1v1h-1zM1 1h1v1h-1zM2 2h1v1h-1zM3 3h1v1h-1zM4 2h1v1h-1zM5 1h1v1h-1zM6 0h1v1h-1z"/></svg></span>
+          </label>
+        </section>
+
+        <form id="settings">
+          <section id="set-glasses">
+            <h3>Glasses</h3>
+            <label class="row"><span><span id="wake-name">Listen for “Hey Jarvis”</span>
+              <small id="wake-about">Off: the mic only opens while you tap or hold. Saves glasses battery.</small></span>
+              <input name="wakeWord" type="checkbox" role="switch" aria-labelledby="wake-name" aria-describedby="wake-about" />
+            </label>
+            <label class="field">Display
+            <span class="pick"><select name="display">
+            <option value="image">Image (always works)</option>
+            <option value="text">Text (only if the glasses font has Thai)</option>
+          </select><svg viewBox="0 0 7 4" width="14" height="8" aria-hidden="true"><path d="M0 0h1v1h-1zM1 1h1v1h-1zM2 2h1v1h-1zM3 3h1v1h-1zM4 2h1v1h-1zM5 1h1v1h-1zM6 0h1v1h-1z"/></svg></span>
+            </label>
+            <label class="field">Microphone
+            <span class="pick"><select name="mic">
+            <option value="glasses">Glasses (4-mic array)</option>
+            <option value="phone">Phone</option>
+          </select><svg viewBox="0 0 7 4" width="14" height="8" aria-hidden="true"><path d="M0 0h1v1h-1zM1 1h1v1h-1zM2 2h1v1h-1zM3 3h1v1h-1zM4 2h1v1h-1zM5 1h1v1h-1zM6 0h1v1h-1z"/></svg></span>
+            </label>
+          </section>
+          <section id="set-connection">
+            <h3>Connection</h3>
+            <label class="field">Relay URL <input name="relayUrl" inputmode="url" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="wss://your-relay.run.app/ws" /></label>
+            <label class="field">Token <input name="token" type="password" autocomplete="off" /></label>
+          </section>
+        </form>
+
+        <section id="set-diagnostics">
+          <h3>Diagnostics</h3>
+          <div id="stt" class="line">STT: connecting…</div>
+          <div id="wake" class="line">Wake word: …</div>
+          <div class="log-head">
+            <span id="copy-status" role="status">Includes your recent questions, not your token.</span>
+            <button id="copy-log" type="button" class="btn quiet">Copy log</button>
+          </div>
+          <div id="log" tabindex="0" role="region" aria-label="Log"></div>
+        </section>
       </div>
-    </form>
+      <div id="save-bar" hidden><div class="wrap">
+        <span>Restart to apply</span>
+        <button id="discard-settings" type="button" class="btn quiet">Discard</button>
+        <button type="submit" form="settings" class="btn">Save and restart</button>
+      </div></div>
     </dialog>
-    <div id="log"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
