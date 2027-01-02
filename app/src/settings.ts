@@ -11,6 +11,7 @@ export interface Settings {
   token: string
   display: DisplayMode
   mic: 'glasses' | 'phone'
+  wakeWord: boolean // keep the mic open and listen for "Hey Jarvis" while the app is showing
   stt: FinalStt // final-pass engine; '' = relay default
   live: LiveStt
   onlyMe: boolean // mute other people: by voice when there is a sample, else by speaker tag (mute.ts)

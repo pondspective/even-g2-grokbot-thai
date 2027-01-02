@@ -404,7 +404,8 @@ export class Conversation {
     return line
   }
 
-  hint(pages: number): string {
+  /** `wake` is the wake phrase while the wake word is on; the Ready screen mentions it. */
+  hint(pages: number, wake?: string): string {
     switch (this.mode) {
       case 'listening': return 'tap: send · double tap/menu: cancel'
       case 'transcribing':
@@ -413,7 +414,7 @@ export class Conversation {
       case 'reply': return pages > 1 || this.replies.length > 1 ? 'swipe: read · tap: talk · double tap/menu: back' : 'tap: talk · double tap/menu: back'
       case 'stopped':
       case 'error': return 'tap: talk · double tap/menu: back'
-      default: return this.replies.length ? 'tap: talk · swipe: history · double tap: exit' : 'tap: talk · double tap: exit'
+      default: return `${wake ? `say ${wake} · ` : ''}tap: talk${this.replies.length ? ' · swipe: history' : ''} · double tap: exit`
     }
   }
 

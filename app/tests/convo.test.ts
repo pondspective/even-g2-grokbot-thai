@@ -317,6 +317,14 @@ test('a follow-up or an error lights the screen again without a touch', () => {
   assert.equal(c.mode, 'error')
 })
 
+test('idle hint names the wake phrase when the wake word is on', () => {
+  assert.equal(new Conversation().hint(1, 'Hey Jarvis'), 'say Hey Jarvis · tap: talk · double tap: exit')
+  assert.equal(new Conversation().hint(1), 'tap: talk · double tap: exit')
+  const c = new Conversation()
+  c.restore([{ id: 'a', question: 'q', text: 'r' }])
+  assert.equal(c.hint(1, 'Hey Jarvis'), 'say Hey Jarvis · tap: talk · swipe: history · double tap: exit')
+})
+
 // Issue #10: history survives leaving the app, and shows what you asked as well as the answer.
 test('restored history opens by swiping from Ready, newest first, and is not counted as new', () => {
   const c = new Conversation()

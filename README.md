@@ -33,6 +33,7 @@ Grok Bot (with its memory and tools) answers, and the Thai answer shows up on th
 | **Grok Bot via routine webhook + MCP callback** | Grok Bot has no chat API. A routine webhook *starts* a run but does not return the answer, so the Bot sends the answer back by calling our MCP tool. | You wait for a full Bot run (seconds to tens of seconds, **speculation: not measured yet**). The 200 runs/hour per routine limit is far above personal use. |
 | **Two passes: Grok STT live, MAI-Transcribe-2.5 final** (changed 2026-12-14, was Paxa STT Lite) | Push-to-talk means the whole clip exists when you let go, and every model on the Thai ASR leaderboard scores better on whole clips than streaming. On 2026-12-13, MAI-Transcribe-2 ranked 5th (index CER 14.68) and 2.5 ranked 6th (14.71), ahead of Paxa STT Lite (8th, 15.14). MAI is also about 4 to 5x cheaper ($0.10 promo, or the leaderboard's $0.1164, vs about $0.51 per audio hour). 2.5 is the default over 2 because the Thai gap is 0.03 (noise), 2.5 is 2x faster, and it takes 10,000 phrase-list words vs 200. | Microsoft calls $0.10 a promo until 2026-12-31, and the 2027 price is unpublished. MAI is in preview. It adds an Azure account and resource (pick **southeastasia**, next to Cloud Run Singapore). About 1 to 2 s extra after release (**speculation, not measured**). If MAI fails, Paxa STT Lite (preview) is tried when `PAXA_API_KEY` is set, then Grok's text. Paxa also stays a one-line switch (`FINAL_STT=paxa`). PoopeyASR was rejected: Paxa says it is built for clean close-mic all-Thai speech. The leaderboard's top 3 (meawnoi, OpenThai2.1, Chinda ASR Pro v2.7) are not wired in. I found no public API docs for meawnoi. |
 | **Grok STT for live text** | Same vendor and key as Grok. Thai (`th`) is supported. Streaming is $0.20 per audio hour. | Its Thai accuracy is not on the Thai ASR leaderboard. VISAI OpenSpeech or Paxa PoopeyASR can be swapped in later (see "Next steps"). |
+| **Wake word spotted on the phone (openWakeWord), not by streaming to an STT** | $0 extra per hour and nothing leaves the phone until "Hey Jarvis" is heard. Streaming everything to find the phrase would cost $0.20 (Grok STT), $0.54 (MAI-Transcribe-2-Streaming, intro price) or $0.75 (Paxa STT Lite Realtime) per hour the app is open, and send everything said nearby to a vendor. | English phrase only (no on-device spotter does Thai). The glasses mic stays open while the app is showing: battery cost **not measured yet** (see "Wake word"). The app can't be started by voice: Even Hub apps can only be opened from the phone or the glasses menu. |
 | **Relay holds every secret** | The xAI key never sits in the WebView. It also gets around CORS. | One more thing to deploy. |
 | **One relay instance** | Pending questions and the last 20 replies live in memory. Fine for one person's glasses. | Not for multiple users without Redis or similar. |
 
@@ -55,6 +56,12 @@ app/              Even Hub app (Vite + TypeScript, SDK 0.0.16)
   src/speaker.ts  measures the self / other / unknown speaker tags per recording, for the phone log
   src/mute.ts     "Only my voice": turns other people into silence before the audio is sent
   src/relay.ts    WebSocket client: notices a dead link, reconnects
+  src/wake.ts     "Hey Jarvis" spotter (openWakeWord ONNX via onnxruntime-web)
+  src/engine.ts   runs the models in a Web Worker (src/wake.worker.ts), so they can't hold up the glasses
+  src/gate.ts     skips the models while it is quiet, so the phone keeps up
+  src/vad.ts      Silero VAD; src/endpoint.ts decides when a wake-started recording ends
+  src/handsfree.ts routes mic audio to the spotter or end-of-speech; src/micpolicy.ts opens/closes the mic
+  scripts/wake-assets.mjs  fetches the models into public/wake/ before dev, build and test
   app.json        permissions: g2-microphone, phone-microphone, network whitelist
 ```
 
@@ -136,6 +143,21 @@ display-off call. **Tap, swipe or double tap** to bring the same reply and page 
 nothing else, so it won't start a recording. **Press and hold** wakes it and starts talking. A new reply or
 a Bot follow-up lights the screen by itself. Only the reply screen sleeps: Ready, recording and waiting
 stay lit. Change `SLEEP_AFTER_MS` in `app/src/convo.ts` to tune the time.
+
+**Wake word (hands-free):** while the app is open on the glasses (also when its reply screen is dark),
+say **"Hey Jarvis"** and then your request in Thai. It works like press and hold, but sends by itself when
+you stop talking for **1.5 s**. If you say nothing within **6 s** it cancels, and it sends at **30 s**.
+A tap still sends early, and double tap cancels. It does not open Even AI. Detection runs on the phone
+(openWakeWord); audio goes to the relay only after the wake word, as with a tap.
+- **Turn it off:** phone page → ⚙ → untick **Listen for wake word** → Save. Off, the mic only opens while you
+  tap or hold, exactly as before, and the models are not loaded.
+- **The app must be open.** Even Hub apps can't be started by voice; "Hey Even" is a system feature.
+- **Battery:** the phone page logs the glasses' battery level. To measure, keep the app open for one hour with
+  the wake word on, then one hour with it off, and compare the drops.
+- **"Hey Grok" instead:** train a model with openWakeWord's training notebook, add its `.onnx` to
+  `app/scripts/wake-assets.mjs`, and change `WAKE_LABEL` and `WAKE_MODEL_FILE` in `app/src/wake.ts`.
+- Tune in code: `WAKE_THRESHOLD` (`app/src/wake.ts`), `GATE_RMS` (`app/src/handsfree.ts`, how loud a sound must be to be checked), the 1.5 s / 6 s / 30 s in `app/src/endpoint.ts`.
+- The models add about 6 MB and the ONNX runtime about 15 MB to the app (`.ehpk` is 8.2 MB compressed).
 
 **Lost connection:** the app pings the relay every 20 s. If the relay goes silent, the app notices 60 to
 80 s after its last message, shows `x Relay offline` and reconnects by itself. A recording in progress is
@@ -298,4 +320,4 @@ npm run dev && npm run sim          # Even Hub simulator; automation API on :989
 - If the live text itself is too wrong to be useful, swap the live engine: VISAI OpenSpeech's Docker `/stream` takes the
   same 16 kHz PCM16 mono the glasses send.
 
-Credits: speech-to-text by xAI Grok STT. Voice matching by NVIDIA [NeMo](https://github.com/NVIDIA/NeMo) [TitaNet small](https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemo/models/titanet_small) (covered by the NeMo Toolkit license) and [Silero VAD](https://github.com/snakers4/silero-vad) (MIT), run with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0). If you switch to VISAI OpenSpeech or Paxa PoopeyASR, follow their CC BY-SA 4.0 credit rules.
+Credits: speech-to-text by xAI Grok STT. Wake word by [openWakeWord](https://github.com/dscripka/openWakeWord) (code Apache-2.0; the pre-trained "hey jarvis" model is CC BY-NC-SA 4.0, so non-commercial use only: fine for a personal sideload or beta, not a paid listing). Voice matching by NVIDIA [NeMo](https://github.com/NVIDIA/NeMo) [TitaNet small](https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemo/models/titanet_small) (covered by the NeMo Toolkit license) and [Silero VAD](https://github.com/snakers4/silero-vad) (MIT, also used on the phone to end wake word recordings), run on the relay with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0). If you switch to VISAI OpenSpeech or Paxa PoopeyASR, follow their CC BY-SA 4.0 credit rules.
