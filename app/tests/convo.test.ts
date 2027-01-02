@@ -491,3 +491,10 @@ test('a question backed out of before the link was lost does not swallow the nex
   assert.equal(c.mode, 'waiting')
   assert.equal(c.awaiting, 'q2')
 })
+
+test('an answer keeps the time it first arrived, also after a follow-up', () => {
+  const c = new Conversation()
+  c.reply('m1', 'first', 'q', 1000)
+  c.reply('m1', 'better', 'q', 9000)
+  assert.deepEqual(c.replies, [{ id: 'm1', question: 'q', text: 'better', at: 1000 }])
+})

@@ -120,7 +120,7 @@ On the main screen (Ready), double tap **exits**, and the glasses ask you to con
 **Cancel / back** in the system menu (**tap, then long press**) cancels or goes back too, but never exits.
 **Close** in that menu always exits.
 
-**Phone page:** the home page shows the connection, a preview of the glasses, **Only my voice** and
+**Phone page:** the home page shows the connection, a preview of the glasses, **History** (your last 50 answered questions as one chat), **Only my voice** and
 **Time to stop a question**. Everything else is in Settings (top right): voice sample, transcription, wake word,
 display, microphone, relay, and the log under **Diagnostics**, where **Copy log** copies the last 500 lines with
 the app version and settings for a bug report (your questions are in it; the token and voiceprint are not). A problem in any of them shows as a notice on the
