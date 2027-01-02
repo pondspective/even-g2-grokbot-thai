@@ -55,6 +55,7 @@ app/              Even Hub app (Vite + TypeScript, SDK 0.0.16)
   src/link.ts     one-at-a-time queue with time limits for every glasses call
   src/speaker.ts  measures the self / other / unknown speaker tags per recording, for the phone log
   src/mute.ts     "Only my voice": turns other people into silence before the audio is sent
+  src/home.ts     what the phone's home page reports; src/report.ts builds the "Copy log" text
   src/relay.ts    WebSocket client: notices a dead link, reconnects
   src/wake.ts     "Hey Jarvis" spotter (openWakeWord ONNX via onnxruntime-web)
   src/engine.ts   runs the models in a Web Worker (src/wake.worker.ts), so they can't hold up the glasses
@@ -119,11 +120,17 @@ On the main screen (Ready), double tap **exits**, and the glasses ask you to con
 **Cancel / back** in the system menu (**tap, then long press**) cancels or goes back too, but never exits.
 **Close** in that menu always exits.
 
-On the phone, **Transcription engine** chooses the whole-clip pass and **Streaming model** chooses the live
+**Phone page:** the home page shows the connection, a preview of the glasses, **Only my voice** and
+**Time to stop a question**. Everything else is in Settings (top right): voice sample, transcription, wake word,
+display, microphone, relay, and the log under **Diagnostics**, where **Copy log** copies the last 500 lines with
+the app version and settings for a bug report (your questions are in it; the token and voiceprint are not). A problem in any of them shows as a notice on the
+home page. Wake word, display, microphone and relay changes need **Save and restart**; the rest apply at once.
+
+In Settings, **Transcription engine** chooses the whole-clip pass and **Streaming model** chooses the live
 model (Grok STT or MAI-Transcribe-2-Streaming), or **Off** to skip live text and keep only the final pass.
 Both are saved on the phone and apply to the next utterance.
 
-**Only my voice:** tick it, then tap **Record my voice** and read the text aloud for 15 seconds, alone, with
+**Only my voice:** turn it on, then open Settings → Voice, tap **Record my voice** and read the text aloud for 15 seconds, alone, with
 the same microphone you normally use. The relay turns the sample into a voiceprint and sends it back. The
 voiceprint is saved only on your phone and goes to the relay with each recording; the relay does not store it.
 **Delete sample** removes it. If some of your words are cut, lower **Strictness**. If other people get through,
@@ -149,10 +156,10 @@ say **"Hey Jarvis"** and then your request in Thai. It works like press and hold
 you stop talking for **1.5 s**. If you say nothing within **6 s** it cancels, and it sends at **30 s**.
 A tap still sends early, and double tap cancels. It does not open Even AI. Detection runs on the phone
 (openWakeWord); audio goes to the relay only after the wake word, as with a tap.
-- **Turn it off:** phone page → ⚙ → untick **Listen for wake word** → Save. Off, the mic only opens while you
+- **Turn it off:** phone page → Settings → Glasses → turn off **Listen for “Hey Jarvis”** → **Save and restart**. Off, the mic only opens while you
   tap or hold, exactly as before, and the models are not loaded.
 - **The app must be open.** Even Hub apps can't be started by voice; "Hey Even" is a system feature.
-- **Battery:** the phone page logs the glasses' battery level. To measure, keep the app open for one hour with
+- **Battery:** the log (Settings → Diagnostics) shows the glasses' battery level. To measure, keep the app open for one hour with
   the wake word on, then one hour with it off, and compare the drops.
 - **"Hey Grok" instead:** train a model with openWakeWord's training notebook, add its `.onnx` to
   `app/scripts/wake-assets.mjs`, and change `WAKE_LABEL` and `WAKE_MODEL_FILE` in `app/src/wake.ts`.
@@ -308,7 +315,7 @@ npm run dev && npm run sim          # Even Hub simulator; automation API on :989
 | `MAI_MODEL` | `MAI-Transcribe-2.5` | or `MAI-Transcribe-2` (exact casing) |
 | `MAI_STYLE` | API default (`verbatim`) | `clean` drops fillers |
 | `PAXA_API_KEY` | empty | Paxa Labs key (paxalabs.com) |
-| `OPENAI_API_KEY` | empty | OpenAI key, only for GPT-Transcribe (`OPENAI_STT_MODEL`, default `gpt-transcribe`). Pick the engine in the phone app: ⚙ Settings → Transcription engine |
+| `OPENAI_API_KEY` | empty | OpenAI key, only for GPT-Transcribe (`OPENAI_STT_MODEL`, default `gpt-transcribe`). Pick the engine in the phone app: Settings → Transcription engine |
 | `PAXA_STYLE` / `PAXA_CONVENTION` | API defaults | `clean` drops fillers; `written` changes Thai output form |
 | `RECORD_LAST` | `0` | keep last N clips + transcripts for `/debug/recordings.zip` |
 | `XAI_MODEL` | `grok-4.7` | model for plain Grok mode |
