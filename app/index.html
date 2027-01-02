@@ -43,6 +43,8 @@
 
       .row { display: flex; align-items: center; gap: 16px; padding: 16px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
       .row > span { flex: 1; }
+      button.row { width: 100%; min-height: 56px; border-width: 0 0 1px; background: none; color: var(--text); text-align: left; }
+      button.row:disabled { color: var(--dim); cursor: default; }
       .row small { margin-top: 4px; }
       .row small.warn { color: var(--bad); }
       input[type="checkbox"] { appearance: none; flex: none; position: relative; width: 44px; height: 24px; margin: 0; border: 1px solid var(--edge); background: none; cursor: pointer; }
@@ -74,6 +76,13 @@
       .log-head { display: flex; align-items: center; gap: 12px; padding: 12px 0; }
       .log-head span { flex: 1; font-size: 13px; line-height: 1.4; color: var(--dim); }
       #log { padding: 12px; min-height: 80px; max-height: 40vh; overflow: auto; background: var(--surface); color: var(--dim); font: 11px/1.5 ui-monospace, monospace; letter-spacing: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .day { margin: 28px 0 0; padding-bottom: 8px; border-bottom: 1px solid var(--line); font-size: 13px; font-weight: 400; letter-spacing: 0; color: var(--dim); }
+      .chat { display: grid; gap: 8px; padding-top: 20px; scroll-margin-top: 56px; } /* the header's height */
+      .chat p { max-width: 88%; padding: 10px 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .chat .asked { justify-self: end; background: var(--accent); color: var(--ink); }
+      .chat .answer { justify-self: start; background: var(--surface); }
+      #chat-empty { padding-top: 28px; color: var(--dim); line-height: 1.5; }
+      .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
       #save-bar { position: sticky; bottom: 0; background: var(--bg); border-top: 1px solid var(--line); }
       #save-bar .wrap { display: flex; align-items: center; gap: 8px; padding-top: 12px; padding-bottom: 12px; }
       #save-bar span { flex: 1; font-size: 14px; color: var(--dim); }
@@ -89,6 +98,7 @@
         <div id="status"><i></i><span id="status-text" role="status">Connecting…</span><span id="hint"></span></div>
         <div id="preview" role="img" aria-label="What the glasses show"></div>
         <div id="notices" aria-live="polite"></div>
+        <button id="open-history" class="row" type="button" disabled><span>History</span><svg viewBox="0 0 5 9" width="10" height="18" aria-hidden="true"><path d="M0 0h1v1h-1zM1 1h1v1h-1zM2 2h1v1h-1zM3 3h1v1h-1zM4 4h1v1h-1zM3 5h1v1h-1zM2 6h1v1h-1zM1 7h1v1h-1zM0 8h1v1h-1z"/></svg></button>
         <label class="row"><span><span id="only-me-name">Only my voice</span>
           <small id="only-me-about">Mutes other people before transcription. May cut some of your words.</small></span>
           <input id="only-me" type="checkbox" role="switch" aria-labelledby="only-me-name" aria-describedby="only-me-about" />
@@ -100,6 +110,17 @@
         </label>
       </main>
     </div>
+
+    <dialog id="history" aria-labelledby="history-title">
+      <div class="wrap">
+        <header>
+          <button id="close-history" class="icon" type="button" aria-label="Back" title="Back"><svg viewBox="0 0 5 9" width="10" height="18" aria-hidden="true"><path d="M4 0h1v1h-1zM3 1h1v1h-1zM2 2h1v1h-1zM1 3h1v1h-1zM0 4h1v1h-1zM1 5h1v1h-1zM2 6h1v1h-1zM3 7h1v1h-1zM4 8h1v1h-1z"/></svg></button>
+          <h2 id="history-title">History</h2>
+        </header>
+        <p id="chat-empty" hidden>No chats yet. Ask something on the glasses and it will show here.</p>
+        <div id="chat"></div>
+      </div>
+    </dialog>
 
     <dialog id="settings-menu" aria-labelledby="settings-title">
       <div class="wrap">

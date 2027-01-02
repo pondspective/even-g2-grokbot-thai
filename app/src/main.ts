@@ -36,7 +36,7 @@ import { version } from '../app.json'
 import { RelayClient, type RelayMessage } from './relay'
 import { Conversation, replyBody, type HeldAnswer, type Reply } from './convo'
 import { MicMeter } from './meter'
-import { parseHistory, serializeHistory } from './history'
+import { clock, groupByDay, parseHistory, serializeHistory } from './history'
 import { LIMIT, createLink } from './link'
 import { HandsFree } from './handsfree'
 import { MicPolicy } from './micpolicy'
@@ -339,6 +339,7 @@ async function main() {
   const micSource = settings.mic === 'phone' ? AudioInputSource.Phone : AudioInputSource.Glasses
   // Chat history: restored now, saved after every change (see saveHistory), so a slip out of the app loses nothing.
   convo.restore(parseHistory(await link('read history', LIMIT.storage, () => bridge.getLocalStorage(HISTORY_KEY)).catch(() => undefined)))
+  const historyUi = bindHistory(() => convo.replies)
   let savedHistory = serializeHistory(convo.replies)
   function saveHistory() {
     const json = serializeHistory(convo.replies)
@@ -536,9 +537,10 @@ async function main() {
         draw()
         break
       case 'reply':
-        if (!convo.reply(m.msg_id, m.text, m.question)) break // already have it; new ones stay off screen while you record
+        if (!convo.reply(m.msg_id, m.text, m.question, Date.now())) break // already have it; new ones stay off screen while you record
         convo.wake(Date.now()) // lit, and 60 s from now before it goes dark
         saveHistory()
+        historyUi.changed()
         log(`reply ${m.msg_id} via ${m.via}${listening ? ' (kept: recording)' : ''}`)
         draw()
         break
@@ -898,6 +900,71 @@ function openSettings(group?: Group) {
   if (!dlg.open) dlg.showModal()
   if (group) document.getElementById(group)?.scrollIntoView()
   else dlg.scrollTop = 0
+}
+
+/** The History page: every saved chat in full, newest at the bottom. */
+function bindHistory(replies: () => Reply[]): { changed(): void } {
+  const dlg = document.getElementById('history') as HTMLDialogElement | null
+  const list = document.getElementById('chat')
+  const empty = document.getElementById('chat-empty')
+  const open = document.getElementById('open-history') as HTMLButtonElement | null
+  if (!dlg || !list || !open) return { changed() {} }
+
+  const words = (kind: 'asked' | 'answer', who: string, text: string) => {
+    const p = document.createElement('p')
+    p.className = kind
+    const sr = document.createElement('span') // colour and side alone say nothing to a screen reader
+    sr.className = 'sr'
+    sr.textContent = `${who}: `
+    p.append(sr, text.trim())
+    return p
+  }
+  const chat = (r: Reply) => {
+    const el = document.createElement('div')
+    el.className = 'chat'
+    el.dataset.id = r.id
+    if (r.question) el.append(words('asked', 'You', r.question))
+    el.append(words('answer', 'Bot', r.text))
+    if (r.at !== undefined) {
+      const time = document.createElement('small')
+      time.textContent = clock(r.at)
+      el.append(time)
+    }
+    return el
+  }
+  const render = () => {
+    const all = replies()
+    if (empty) empty.hidden = all.length > 0
+    list.replaceChildren(...groupByDay(all, Date.now()).flatMap(g => {
+      const day = document.createElement('h3')
+      day.className = 'day'
+      day.textContent = g.label
+      return [day, ...g.replies.map(chat)]
+    }))
+  }
+  const chats = () => [...list.querySelectorAll<HTMLElement>('.chat')]
+  /** The newest chat from its start, so a long answer does not open at its end. */
+  const showNewest = () => chats().at(-1)?.scrollIntoView({ block: 'start' })
+
+  open.addEventListener('click', () => { render(); dlg.showModal(); showNewest() })
+  document.getElementById('close-history')?.addEventListener('click', () => dlg.close())
+  open.disabled = false
+  return {
+    changed() {
+      if (!dlg.open) return
+      const atBottom = dlg.scrollHeight - dlg.scrollTop - dlg.clientHeight < 40
+      const before = chats()
+      const newest = before.at(-1)?.dataset.id
+      // What you are reading stays put, also when the oldest chat above it is dropped.
+      const reading = before.find(el => el.getBoundingClientRect().bottom > 56)
+      const top = reading?.getBoundingClientRect().top ?? 0
+      render()
+      const after = chats()
+      if (atBottom && after.at(-1)?.dataset.id !== newest) return showNewest()
+      const same = after.find(el => el.dataset.id === reading?.dataset.id)
+      if (same) dlg.scrollTop += same.getBoundingClientRect().top - top
+    },
+  }
 }
 
 /** Persist one choice that needs no restart. It applies to the next utterance; the page does not reload. */

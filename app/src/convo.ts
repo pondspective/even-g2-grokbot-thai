@@ -19,7 +19,7 @@
 // Pure state: no SDK, no DOM. Times are passed in so tests can control them.
 
 export type Mode = 'idle' | 'listening' | 'transcribing' | 'confirm' | 'waiting' | 'reply' | 'error' | 'stopped'
-export interface Reply { id: string; question: string; text: string }
+export interface Reply { id: string; question: string; text: string; at?: number } // at: when it first arrived (ms); not known for old ones
 
 /** What a history entry shows: your question, then the Bot's answer. */
 export function replyBody(r: Reply): string {
@@ -255,14 +255,14 @@ export class Conversation {
   }
 
   /** Returns false when we already have exactly this reply: nothing changed, so leave the screen alone. */
-  reply(id: string, text: string, question = ''): boolean {
+  reply(id: string, text: string, question = '', at?: number): boolean {
     let index = this.indexOf(id)
     if (this.replies[index]?.text === text) return false
     this.sleeping = false // news, even a follow-up in place or a "+1 new": light the screen
     const isAwaited = id === this.awaiting || (this.cutOff && index < 0 && !this.questions.has(id))
     if (index >= 0) this.replies[index] = { ...this.replies[index], text }
     else {
-      this.replies.push({ id, question: this.questions.get(id) ?? question, text })
+      this.replies.push({ id, question: this.questions.get(id) ?? question, text, ...(at === undefined ? {} : { at }) })
       if (this.replies.length > MAX_REPLIES) {
         const dropped = this.replies.shift()!
         this.unseen.delete(dropped.id)
